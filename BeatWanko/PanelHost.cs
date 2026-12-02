@@ -8,11 +8,17 @@ internal sealed class PanelHost
 	[UIComponent("mode-title")]
 	public TextMeshProUGUI ModeTitleText;
 
-	[UIComponent("status-text")]
-	public TextMeshProUGUI StatusText;
+	[UIComponent("cups-text")]
+	public TextMeshProUGUI CupsText;
 
 	[UIComponent("song-text")]
 	public TextMeshProUGUI SongText;
+
+	[UIComponent("mapper-text")]
+	public TextMeshProUGUI MapperText;
+
+	[UIComponent("status-text")]
+	public TextMeshProUGUI StatusText;
 
 	[UIComponent("count-text")]
 	public TextMeshProUGUI CountText;

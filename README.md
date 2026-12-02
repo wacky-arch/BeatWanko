@@ -23,5 +23,5 @@ Beat Saber 向けの **わんこそば式エンドレスチャレンジ MOD** �
 
 GitHub Releases からお使いの Beat Saber バージョンに対応する ZIP をダウンロードして解凍し、中の `Plugins/BeatWanko.dll` を Beat Saber フォルダ（`Plugins/`）へ配置してください。
 
-- **Beat Saber 1.40.8**: `BeatWanko_v1.1.7_bs1.40.8.zip`
-- **Beat Saber 1.44.1**: `BeatWanko_v1.1.7_bs1.44.1.zip`
+- **Beat Saber 1.40.8**: `BeatWanko_v1.1.8_bs1.40.8.zip`
+- **Beat Saber 1.44.1**: `BeatWanko_v1.1.8_bs1.44.1.zip`

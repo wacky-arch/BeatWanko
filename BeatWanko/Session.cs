@@ -437,11 +437,11 @@ internal static class Session
 					firstBowlTried.Add(draw.HashUpper);
 					PlayedHashes.Add(draw.HashUpper);
 				}
-				Plugin.Log?.Info($"[BeatWanko] Menu START draw result ({mode}): '{draw.DisplayName}'.");
+				Plugin.Log?.Info($"[BeatWanko] Menu START draw result ({mode}): '{draw.FormatWithMapper()}'.");
 				string stepTag = ((mode == ChallengeMode.StepUp) ? "[★0〜1台] " : string.Empty);
 				SafeUi(delegate
 				{
-					WankoUI.SetStartStatusText(modePrefix + "1曲目：" + stepTag + draw.DisplayName + "（準備中…）");
+					WankoUI.SetStartStatusText(modePrefix + "1曲目：" + stepTag + draw.FormatWithMapper() + "（準備中…）");
 				});
 				level = draw.OwnedLevel;
 				if (level == null && draw.LevelId != null && SongCoreBridge.TryGetCustomLevel(draw.LevelId, out level))
@@ -461,7 +461,7 @@ internal static class Session
 					}
 					SafeUi(delegate
 					{
-						WankoUI.SetStartStatusText(modePrefix + "ダウンロード中：" + stepTag + draw.DisplayName);
+						WankoUI.SetStartStatusText(modePrefix + "ダウンロード中：" + stepTag + draw.FormatWithMapper());
 					});
 					using CancellationTokenSource dlCts = CancellationTokenSource.CreateLinkedTokenSource(token);
 					Task<BeatmapLevel> prepTask = Downloader.DownloadAndLoadAsync(draw, dlCts.Token);
@@ -553,7 +553,7 @@ internal static class Session
 			}
 			SafeUi(delegate
 			{
-				WankoUI.SetStartStatusText(modePrefix + "準備中：" + draw.DisplayName);
+				WankoUI.SetStartStatusText(modePrefix + "準備中：" + draw.FormatWithMapper());
 			});
 			bool prepared = false;
 			string prepError = null;
@@ -582,7 +582,7 @@ internal static class Session
 			}
 			SafeUi(delegate
 			{
-				WankoUI.SetStartStatusText(modePrefix + "開始します：" + draw.DisplayName);
+				WankoUI.SetStartStatusText(modePrefix + "開始します：" + draw.FormatWithMapper());
 			});
 			_currentDraw = draw;
 			_pendingMenuStartMode = mode;
@@ -1078,6 +1078,9 @@ internal static class Session
 			}
 			string modeTitle = FormatPanelTitle(ActiveMode, nextStep);
 			string stepLabel = ((ActiveMode == ChallengeMode.StepUp) ? ((nextStep == 1) ? "[★0〜1台] " : $"[★{nextStep}台] ") : string.Empty);
+			int clearedCups = Entries.Count((HistoryEntry e) => e != null && e.Cleared);
+			string cupsLine = ((ActiveMode == ChallengeMode.Unconditional || ActiveMode == ChallengeMode.Endurance) ? $"🍜 現在 {clearedCups}杯 完食！" : string.Empty);
+			string mapper = (!string.IsNullOrWhiteSpace(draw.MapperName) ? draw.MapperName : SongSource.GetLevelMapperName(draw.OwnedLevel));
 			SafeUi(delegate
 			{
 				WankoUI.ShowPanel();
@@ -1088,7 +1091,15 @@ internal static class Session
 			});
 			SafeUi(delegate
 			{
+				WankoUI.SetCupsText(cupsLine);
+			});
+			SafeUi(delegate
+			{
 				WankoUI.SetSongText("次のお椀：" + stepLabel + draw.DisplayName);
+			});
+			SafeUi(delegate
+			{
+				WankoUI.SetMapperText(string.IsNullOrWhiteSpace(mapper) ? string.Empty : ("マッパー：" + mapper));
 			});
 			SafeUi(delegate
 			{
@@ -1113,6 +1124,19 @@ internal static class Session
 				}
 				else if (draw.LevelId != null && SongCoreBridge.TryGetCustomLevel(draw.LevelId, out level))
 				{
+					if (string.IsNullOrWhiteSpace(mapper) && level != null)
+					{
+						mapper = SongSource.GetLevelMapperName(level);
+						if (!string.IsNullOrWhiteSpace(mapper))
+						{
+							draw.MapperName = mapper;
+							string mapperLocal = mapper;
+							SafeUi(delegate
+							{
+								WankoUI.SetMapperText("マッパー：" + mapperLocal);
+							});
+						}
+					}
 					if (!SongSource.TryBuildKey(draw, level, out key))
 					{
 						continue;
@@ -1248,6 +1272,19 @@ internal static class Session
 						continue;
 					}
 					_downloadedAnySongInSession = true;
+					if (string.IsNullOrWhiteSpace(mapper) && level != null)
+					{
+						mapper = SongSource.GetLevelMapperName(level);
+						if (!string.IsNullOrWhiteSpace(mapper))
+						{
+							draw.MapperName = mapper;
+							string mapperLocal = mapper;
+							SafeUi(delegate
+							{
+								WankoUI.SetMapperText("マッパー：" + mapperLocal);
+							});
+						}
+					}
 					if (!SongSource.TryBuildKey(draw, level, out key))
 					{
 						continue;
@@ -1362,16 +1399,45 @@ internal static class Session
 					array[ctx.PracticeSettingsIndex] = practiceSettings2;
 				}
 			}
+			MenuLauncher.ResolvedPlayerVisualSettings visual = MenuLauncher.ResolvePlayerVisualSettings(ctx.OriginalLevelFinished?.Target as SoloFreePlayFlowCoordinator);
 			ParameterInfo[] parameters = ctx.Method.GetParameters();
 			for (int i = 0; i < parameters.Length && i < array.Length; i++)
 			{
-				if (parameters[i].Name.StartsWith("beforeSceneSwitch", StringComparison.Ordinal) || parameters[i].Name.StartsWith("afterSceneSwitch", StringComparison.Ordinal))
+				string pName = parameters[i].Name;
+				Type pType = (parameters[i].ParameterType.IsByRef ? parameters[i].ParameterType.GetElementType() : parameters[i].ParameterType);
+				if (pName.StartsWith("beforeSceneSwitch", StringComparison.Ordinal) || pName.StartsWith("afterSceneSwitch", StringComparison.Ordinal))
 				{
 					array[i] = null;
 				}
-				else if ((string.Equals(parameters[i].Name, "gameplayAdditionalInformation", StringComparison.Ordinal) || string.Equals(parameters[i].ParameterType.Name, "GameplayAdditionalInformation", StringComparison.Ordinal)) && array[i] == null)
+				else if (string.Equals(pName, "overrideEnvironmentSettings", StringComparison.Ordinal) || pType == typeof(OverrideEnvironmentSettings))
 				{
-					array[i] = MenuLauncher.CreateGameplayAdditionalInformation(parameters[i].ParameterType, "Menu");
+					if (visual.OverrideEnvironmentSettings != null)
+					{
+						array[i] = visual.OverrideEnvironmentSettings;
+					}
+				}
+				else if (string.Equals(pName, "playerOverrideColorScheme", StringComparison.Ordinal))
+				{
+					array[i] = visual.PlayerOverrideColorScheme;
+				}
+				else if (string.Equals(pName, "playerOverrideLightshowColors", StringComparison.Ordinal))
+				{
+					array[i] = visual.PlayerOverrideLightshowColors;
+				}
+				else if (string.Equals(pName, "beatmapOverrideColorScheme", StringComparison.Ordinal) || string.Equals(pName, "colorScheme", StringComparison.Ordinal))
+				{
+					array[i] = MenuLauncher.GetLevelColorSchemeSafe(nextLevel, nextKey);
+				}
+				else if (string.Equals(pName, "playerSpecificSettings", StringComparison.Ordinal) || pType == typeof(PlayerSpecificSettings))
+				{
+					if (visual.PlayerSpecificSettings != null)
+					{
+						array[i] = visual.PlayerSpecificSettings;
+					}
+				}
+				else if ((string.Equals(pName, "gameplayAdditionalInformation", StringComparison.Ordinal) || string.Equals(pType.Name, "GameplayAdditionalInformation", StringComparison.Ordinal)) && array[i] == null)
+				{
+					array[i] = MenuLauncher.CreateGameplayAdditionalInformation(pType, "Menu");
 				}
 			}
 			MenuLauncher.DismissResultsIfPresented(ctx.OriginalLevelFinished?.Target as FlowCoordinator);

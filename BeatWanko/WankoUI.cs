@@ -275,8 +275,10 @@ internal static class WankoUI
 		try
 		{
 			SetModeTitleText("🍜 わんこそばチャレンジ");
+			SetCupsText(string.Empty);
 			SetStatusText(string.Empty);
 			SetSongText(string.Empty);
+			SetMapperText(string.Empty);
 			SetCountText(string.Empty);
 			SetSummaryNote(string.Empty);
 			SetStartStatusText(string.Empty);
@@ -325,6 +327,44 @@ internal static class WankoUI
 			if (_panelHost?.ModeTitleText != null)
 			{
 				_panelHost.ModeTitleText.text = text ?? string.Empty;
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	public static void SetCupsText(string text)
+	{
+		try
+		{
+			if (_panelHost?.CupsText != null)
+			{
+				string normalized = text ?? string.Empty;
+				_panelHost.CupsText.text = normalized;
+				if (_panelHost.CupsText.gameObject != null)
+				{
+					_panelHost.CupsText.gameObject.SetActive(!string.IsNullOrEmpty(normalized));
+				}
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	public static void SetMapperText(string text)
+	{
+		try
+		{
+			if (_panelHost?.MapperText != null)
+			{
+				string normalized = text ?? string.Empty;
+				_panelHost.MapperText.text = normalized;
+				if (_panelHost.MapperText.gameObject != null)
+				{
+					_panelHost.MapperText.gameObject.SetActive(!string.IsNullOrEmpty(normalized));
+				}
 			}
 		}
 		catch

@@ -122,11 +122,15 @@ internal static class SongDetailsImpl
 				if (matching.Count != 0)
 				{
 					MatchingDifficulty picked = matching[Rng.Next(matching.Count)];
+					string songAuthor = song.songAuthorName;
+					string displayName = (string.IsNullOrWhiteSpace(songAuthor) ? (song.songName ?? string.Empty) : (song.songName + " / " + songAuthor));
+					string mapperName = (!string.IsNullOrWhiteSpace(song.levelAuthorName) ? song.levelAuthorName.Trim() : (song.uploaderName ?? string.Empty).Trim());
 					list.Add(new DrawCandidate
 					{
 						HashUpper = hashUpper,
 						LevelId = "custom_level_" + hashUpper,
-						DisplayName = song.songName + " / " + song.songAuthorName,
+						DisplayName = displayName,
+						MapperName = mapperName,
 						DifficultyRank = picked.Rank,
 						CharacteristicName = picked.CharacteristicName,
 						Stars = picked.Stars,

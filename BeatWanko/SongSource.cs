@@ -32,7 +32,8 @@ internal static class SongSource
 			{
 				DrawCandidate drawCandidate = list[Rng.Next(list.Count)];
 				string extra = ((mode == ChallengeMode.StepUp) ? $" ★{drawCandidate.Stars:0.00} step={stepBand}" : string.Empty);
-				Plugin.Log?.Info($"[BeatWanko] Draw ({mode}, {list.Count} candidates): '{drawCandidate.DisplayName}' [{drawCandidate.CharacteristicName} / {DifficultyName(drawCandidate.DifficultyRank)}{extra}]");
+				string mapperTag = (string.IsNullOrWhiteSpace(drawCandidate.MapperName) ? string.Empty : $" mapper='{drawCandidate.MapperName}'");
+				Plugin.Log?.Info($"[BeatWanko] Draw ({mode}, {list.Count} candidates): '{drawCandidate.DisplayName}' [{drawCandidate.CharacteristicName} / {DifficultyName(drawCandidate.DifficultyRank)}{extra}{mapperTag}]");
 				return drawCandidate;
 			}
 			if (mode.IsRanked())
@@ -95,11 +96,13 @@ internal static class SongSource
 					BeatmapKey? prebuiltKey = PickKey(item, minDiff, maxDiff, null);
 					if (prebuiltKey.HasValue)
 					{
+						string displayName = (string.IsNullOrWhiteSpace(item.songAuthorName) ? (item.songName ?? string.Empty) : (item.songName + " / " + item.songAuthorName));
 						list.Add(new DrawCandidate
 						{
 							HashUpper = text,
 							LevelId = levelID,
-							DisplayName = item.songName + " / " + item.songAuthorName,
+							DisplayName = displayName,
+							MapperName = GetLevelMapperName(item),
 							DifficultyRank = (int)prebuiltKey.Value.difficulty,
 							CharacteristicName = prebuiltKey.Value.beatmapCharacteristic?.serializedName,
 							OwnedLevel = item,
@@ -271,6 +274,27 @@ internal static class SongSource
 			Plugin.Log?.Warn("[BeatWanko] PickKey failed: " + ex.Message);
 		}
 		return null;
+	}
+
+	internal static string GetLevelMapperName(BeatmapLevel level)
+	{
+		if (level == null)
+		{
+			return string.Empty;
+		}
+		try
+		{
+			string[] allMappers = level.allMappers;
+			if (allMappers == null || allMappers.Length == 0)
+			{
+				return string.Empty;
+			}
+			return string.Join(", ", allMappers.Select((string m) => (m ?? string.Empty).Trim()).Where((string m) => !string.IsNullOrEmpty(m)));
+		}
+		catch
+		{
+			return string.Empty;
+		}
 	}
 
 	public static string DifficultyName(int rank)

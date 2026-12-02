@@ -8,6 +8,8 @@ internal sealed class DrawCandidate
 
 	public string DisplayName;
 
+	public string MapperName;
+
 	public int DifficultyRank;
 
 	public string CharacteristicName;
@@ -21,4 +23,10 @@ internal sealed class DrawCandidate
 	public BeatmapLevel OwnedLevel;
 
 	public BeatmapKey? PrebuiltKey;
+
+	public string FormatWithMapper()
+	{
+		string baseName = DisplayName ?? string.Empty;
+		return string.IsNullOrWhiteSpace(MapperName) ? baseName : (baseName + " [" + MapperName + "]");
+	}
 }

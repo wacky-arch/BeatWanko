@@ -1,4 +1,4 @@
-const API_VERSION = '1.1.7';
+const API_VERSION = '1.1.8';
 const VALID_MODES = new Set(['unconditional', 'stepup', 'endurance']);
 const VALID_END_REASONS = new Set(['fail', 'close_lid', 'complete']);
 const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;

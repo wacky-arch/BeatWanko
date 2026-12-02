@@ -1,6 +1,6 @@
 <scrollable-settings-container spacing="0.8" pad-top="1" pad-bottom="2">
   <horizontal pref-width="90" pref-height="5.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.1.7" font-size="4.3" align="Center" />
+    <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.1.8" font-size="4.3" align="Center" />
   </horizontal>
   <horizontal spacing="2" pref-height="7.5" horizontal-fit="PreferredSize" vertical-fit="PreferredSize">
     <button text="▶ ノーマル開始" on-click="start-normal" pref-width="42" pref-height="7.5" hover-hint="下のフィルタ設定でフリープレイ（ランキング不参加）" />

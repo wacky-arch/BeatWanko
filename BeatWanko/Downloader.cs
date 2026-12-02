@@ -179,6 +179,15 @@ internal static class Downloader
 			text = (string?)jObject["id"];
 			text2 = ((string?)jObject["metadata"]?["songName"]) ?? draw.DisplayName;
 			text3 = ((string?)jObject["metadata"]?["levelAuthorName"]) ?? "";
+			if (string.IsNullOrWhiteSpace(draw.MapperName) && !string.IsNullOrWhiteSpace(text3))
+			{
+				draw.MapperName = text3.Trim();
+				string mapperSnap = draw.MapperName;
+				MainThread.Post(delegate
+				{
+					WankoUI.SetMapperText("マッパー：" + mapperSnap);
+				});
+			}
 			JArray jArray = (JArray)jObject["versions"];
 			if (jArray == null || jArray.Count == 0)
 			{

@@ -261,6 +261,112 @@ internal static class MenuLauncher
 		}
 	}
 
+	internal sealed class ResolvedPlayerVisualSettings
+	{
+		public OverrideEnvironmentSettings OverrideEnvironmentSettings;
+
+		public ColorScheme PlayerOverrideColorScheme;
+
+		public bool PlayerOverrideLightshowColors;
+
+		public PlayerSpecificSettings PlayerSpecificSettings;
+
+		public GameplayModifiers PlayerGameplayModifiers;
+	}
+
+	internal static ResolvedPlayerVisualSettings ResolvePlayerVisualSettings(SoloFreePlayFlowCoordinator soloFc)
+	{
+		GameplaySetupViewController gameplaySetup = null;
+		PlayerDataModel playerDataModel = null;
+		if ((UnityEngine.Object)(object)soloFc != null)
+		{
+			gameplaySetup = FindFieldInHierarchy(soloFc.GetType(), "_gameplaySetupViewController")?.GetValue(soloFc) as GameplaySetupViewController;
+			playerDataModel = FindFieldInHierarchy(soloFc.GetType(), "_playerDataModel")?.GetValue(soloFc) as PlayerDataModel;
+		}
+		if ((UnityEngine.Object)(object)gameplaySetup == null)
+		{
+			gameplaySetup = Resources.FindObjectsOfTypeAll<GameplaySetupViewController>().FirstOrDefault((GameplaySetupViewController v) => (UnityEngine.Object)(object)v != null && v.isActivated);
+		}
+		if ((UnityEngine.Object)(object)playerDataModel == null)
+		{
+			playerDataModel = Resources.FindObjectsOfTypeAll<PlayerDataModel>().FirstOrDefault((PlayerDataModel m) => (UnityEngine.Object)(object)m != null && m.playerData != null);
+		}
+		PlayerData playerData = playerDataModel?.playerData;
+		OverrideEnvironmentSettings overrideEnv = null;
+		ColorSchemesSettings colorSchemes = null;
+		PlayerSpecificSettings playerSpecific = null;
+		GameplayModifiers playerModifiers = null;
+		try
+		{
+			overrideEnv = gameplaySetup?.environmentOverrideSettings ?? playerData?.overrideEnvironmentSettings;
+		}
+		catch
+		{
+			overrideEnv = playerData?.overrideEnvironmentSettings;
+		}
+		if (overrideEnv == null)
+		{
+			overrideEnv = new OverrideEnvironmentSettings
+			{
+				overrideEnvironments = false
+			};
+		}
+		try
+		{
+			colorSchemes = gameplaySetup?.colorSchemesSettings ?? playerData?.colorSchemesSettings;
+		}
+		catch
+		{
+			colorSchemes = playerData?.colorSchemesSettings;
+		}
+		ColorScheme playerOverrideColorScheme = InvokeNoArgMethod<ColorScheme>(colorSchemes, "GetOverrideColorScheme");
+		bool playerOverrideLightshowColors = InvokeBoolNoArgMethod(colorSchemes, "ShouldOverrideLightshowColors", fallback: false);
+		try
+		{
+			playerSpecific = (((UnityEngine.Object)(object)gameplaySetup != null && gameplaySetup.isActivated) ? gameplaySetup.playerSettings : null) ?? playerData?.playerSpecificSettings;
+		}
+		catch
+		{
+			playerSpecific = playerData?.playerSpecificSettings;
+		}
+		try
+		{
+			playerModifiers = (((UnityEngine.Object)(object)gameplaySetup != null && gameplaySetup.isActivated) ? gameplaySetup.gameplayModifiers : null) ?? playerData?.gameplayModifiers;
+		}
+		catch
+		{
+			playerModifiers = playerData?.gameplayModifiers;
+		}
+		return new ResolvedPlayerVisualSettings
+		{
+			OverrideEnvironmentSettings = overrideEnv,
+			PlayerOverrideColorScheme = playerOverrideColorScheme,
+			PlayerOverrideLightshowColors = playerOverrideLightshowColors,
+			PlayerSpecificSettings = playerSpecific,
+			PlayerGameplayModifiers = playerModifiers
+		};
+	}
+
+	private static string DescribeEffectsPreset(PlayerSpecificSettings playerSpecificSettings)
+	{
+		if (playerSpecificSettings == null)
+		{
+			return "null";
+		}
+		try
+		{
+			PropertyInfo defProp = typeof(PlayerSpecificSettings).GetProperty("environmentEffectsFilterDefaultPreset", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			PropertyInfo epProp = typeof(PlayerSpecificSettings).GetProperty("environmentEffectsFilterExpertPlusPreset", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			object defVal = defProp?.GetValue(playerSpecificSettings);
+			object epVal = epProp?.GetValue(playerSpecificSettings);
+			return $"{defVal}/{epVal}";
+		}
+		catch
+		{
+			return "unknown";
+		}
+	}
+
 	private static bool InvokeSoloStandardLevel(BeatmapLevel level, BeatmapKey key, SoloFreePlayFlowCoordinator soloFreePlayFlowCoordinator, out string error)
 	{
 		error = null;
@@ -276,8 +382,8 @@ internal static class MenuLauncher
 			error = "EnvironmentsListModel not available on the solo coordinator";
 			return false;
 		}
-		PlayerData playerData = Resources.FindObjectsOfTypeAll<PlayerDataModel>().FirstOrDefault()?.playerData;
-		if (playerData == null)
+		ResolvedPlayerVisualSettings visual = ResolvePlayerVisualSettings(soloFreePlayFlowCoordinator);
+		if (visual.PlayerSpecificSettings == null)
 		{
 			error = "PlayerData not available";
 			return false;
@@ -302,15 +408,13 @@ internal static class MenuLauncher
 			error = "Failed to bind HandleStandardLevelDidFinish delegate";
 			return false;
 		}
-		OverrideEnvironmentSettings overrideEnvironmentSettings = new OverrideEnvironmentSettings();
-		overrideEnvironmentSettings.overrideEnvironments = false;
-		ColorSchemesSettings colorSchemesSettings = playerData.colorSchemesSettings;
-		ColorScheme playerOverrideColorScheme = InvokeNoArgMethod<ColorScheme>(colorSchemesSettings, "GetOverrideColorScheme");
-		bool playerOverrideLightshowColors = InvokeBoolNoArgMethod(colorSchemesSettings, "ShouldOverrideLightshowColors", fallback: false);
+		OverrideEnvironmentSettings overrideEnvironmentSettings = visual.OverrideEnvironmentSettings;
+		ColorScheme playerOverrideColorScheme = visual.PlayerOverrideColorScheme;
+		bool playerOverrideLightshowColors = visual.PlayerOverrideLightshowColors;
 		ColorScheme colorScheme = GetLevelColorSchemeSafe(level, key);
 		bool rankedMode = Session.GetEffectiveModeForLaunch(expectingMenuStart: true, expectingChained: false).IsRanked();
-		GameplayModifiers gameplayModifiers = (rankedMode ? StartLevelPatch.CreateNoModifiers() : playerData.gameplayModifiers);
-		PlayerSpecificSettings playerSpecificSettings = playerData.playerSpecificSettings;
+		GameplayModifiers gameplayModifiers = (rankedMode ? StartLevelPatch.CreateNoModifiers() : (visual.PlayerGameplayModifiers ?? StartLevelPatch.CreateNoModifiers()));
+		PlayerSpecificSettings playerSpecificSettings = visual.PlayerSpecificSettings;
 		string backButtonText = "Menu";
 		try
 		{
@@ -323,7 +427,7 @@ internal static class MenuLauncher
 		catch
 		{
 		}
-		Plugin.Log?.Info("[BeatWanko] Menu START launch attempt: '" + level.songName + "' [" + SongSource.DifficultyName((int)key.difficulty) + " / " + key.beatmapCharacteristic?.serializedName + "] via MenuTransitionsHelper.StartStandardLevel (solo flow).");
+		Plugin.Log?.Info($"[BeatWanko] Menu START launch attempt: '{level.songName}' [{SongSource.DifficultyName((int)key.difficulty)} / {key.beatmapCharacteristic?.serializedName}] (overrideEnv={overrideEnvironmentSettings?.overrideEnvironments}, overrideColors={playerOverrideColorScheme != null}, overrideLightshow={playerOverrideLightshowColors}, envEffects={DescribeEffectsPreset(playerSpecificSettings)}) via MenuTransitionsHelper.StartStandardLevel.");
 		BeatLeaderBridge.ArmRecorderForSoloLaunch();
 		Session.ArmFirstBowlFadeGuard();
 		InvokeStartStandardLevelDynamic(menuTransitionsHelper, startMethod, key, level, overrideEnvironmentSettings, playerOverrideColorScheme, playerOverrideLightshowColors, colorScheme, gameplayModifiers, playerSpecificSettings, environmentsListModel, backButtonText, levelFinishedCallback);
@@ -668,7 +772,7 @@ internal static class MenuLauncher
 		return fallback;
 	}
 
-	private static ColorScheme GetLevelColorSchemeSafe(BeatmapLevel level, BeatmapKey key)
+	internal static ColorScheme GetLevelColorSchemeSafe(BeatmapLevel level, BeatmapKey key)
 	{
 		if (level == null)
 		{
