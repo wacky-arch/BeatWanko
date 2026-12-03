@@ -33,7 +33,7 @@ internal sealed class LeaderboardSubmissionResult
 
 internal static class LeaderboardClient
 {
-	public const string ModVersion = "1.1.8";
+	public const string ModVersion = "1.1.9";
 
 	private static readonly HttpClient Http = CreateClient();
 

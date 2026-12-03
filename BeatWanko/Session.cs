@@ -551,6 +551,65 @@ internal static class Session
 				});
 				yield break;
 			}
+			if (downloadedBowl1)
+			{
+				float targetWait = PostDownloadWaitHelper.GetEffectiveWaitSeconds(out bool isAutoWait, out _, out int waitSongs, out int waitPlaylists);
+				if (isAutoWait)
+				{
+					PostDownloadWaitHelper.FrameStabilityTracker tracker = new PostDownloadWaitHelper.FrameStabilityTracker(targetWait, GC.CollectionCount(2));
+					while (!tracker.IsReady)
+					{
+						if (token.IsCancellationRequested)
+						{
+							Plugin.Log?.Info("[BeatWanko] Menu START preparation was cancelled.");
+							yield break;
+						}
+						bool scLoading = SongCoreBridge.IsLoading();
+						SafeUi(delegate
+						{
+							WankoUI.SetStartStatusText(scLoading
+								? (modePrefix + "SongCore の読み込み完了を待機中…")
+								: $"{modePrefix}安定を待機中…（安定次第すぐ開始 {tracker.TotalElapsed:0.0}/{targetWait:0.0}秒）");
+						});
+						yield return null;
+						tracker.Step(Time.unscaledDeltaTime, SongCoreBridge.IsLoading(), GC.CollectionCount(2), isPaused: false);
+					}
+					Plugin.Log?.Info($"[BeatWanko] Menu START stability wait finished in {tracker.TotalElapsed:0.2}s (stable={tracker.IsStable}, timedOut={tracker.TimedOut}, maxCap={targetWait:0.0}s, songs={waitSongs}, playlists={waitPlaylists}).");
+				}
+				else
+				{
+					Plugin.Log?.Info($"[BeatWanko] Menu START manual post-download settle wait: {targetWait:0.0}s (songs={waitSongs}, playlists={waitPlaylists}).");
+					float stableElapsed = 0f;
+					float loadingWaited = 0f;
+					while (stableElapsed < targetWait)
+					{
+						if (token.IsCancellationRequested)
+						{
+							Plugin.Log?.Info("[BeatWanko] Menu START preparation was cancelled.");
+							yield break;
+						}
+						if (SongCoreBridge.IsLoading() && loadingWaited < 6f)
+						{
+							stableElapsed = 0f;
+							SafeUi(delegate
+							{
+								WankoUI.SetStartStatusText(modePrefix + "SongCore の読み込み完了を待機中…");
+							});
+							loadingWaited += Time.unscaledDeltaTime;
+						}
+						else
+						{
+							float rem = Mathf.Max(0f, targetWait - stableElapsed);
+							SafeUi(delegate
+							{
+								WankoUI.SetStartStatusText($"{modePrefix}読み込み安定待機中… あと {rem:0.0} 秒");
+							});
+							stableElapsed += Time.unscaledDeltaTime;
+						}
+						yield return null;
+					}
+				}
+			}
 			SafeUi(delegate
 			{
 				WankoUI.SetStartStatusText(modePrefix + "準備中：" + draw.FormatWithMapper());
@@ -897,6 +956,8 @@ internal static class Session
 		}
 	}
 
+	internal static bool IsSceneInTransitionPublic => IsSceneInTransition();
+
 	private static bool IsSceneInTransition()
 	{
 		try
@@ -1049,6 +1110,7 @@ internal static class Session
 	{
 		int attempts = 0;
 		bool resultsWaitDone = false;
+		bool lidSessionPrepared = false;
 		while (State == SessionState.Interstitial)
 		{
 			attempts++;
@@ -1085,6 +1147,14 @@ internal static class Session
 			{
 				WankoUI.ShowPanel();
 			});
+			if (!lidSessionPrepared)
+			{
+				lidSessionPrepared = true;
+				SafeUi(delegate
+				{
+					WankoUI.PrepareNewIntervalLid();
+				});
+			}
 			SafeUi(delegate
 			{
 				WankoUI.SetModeTitleText(modeTitle);
@@ -1113,6 +1183,14 @@ internal static class Session
 			BeatmapKey key = default(BeatmapKey);
 			CancellationTokenSource dlCts = null;
 			Task<BeatmapLevel> prepTask = null;
+			bool usedDownload = false;
+			float postDlStableElapsed = 0f;
+			PostDownloadWaitHelper.FrameStabilityTracker stabilityTracker = null;
+			bool postDlInitDone = false;
+			bool postDlAutoMode = false;
+			float postDlTargetWait = 0f;
+			int postDlSongs = 0;
+			int postDlPlaylists = 0;
 			try
 			{
 				if (level != null)
@@ -1181,25 +1259,54 @@ internal static class Session
 					}
 					resultsWaitDone = true;
 				}
+				usedDownload = prepTask != null;
 				float interval = Math.Max(0f, PluginConfig.Instance?.IntervalSeconds ?? 5f);
 				float elapsed = 0f;
-				while (elapsed < interval)
+				while (elapsed < interval || WankoUI.IsLidHoldActive)
 				{
 					if (State != SessionState.Interstitial)
 					{
 						yield break;
 					}
+					bool holdingLid = WankoUI.IsLidHoldActive;
 					bool ready = prepTask == null || prepTask.IsCompleted;
 					SafeUi(delegate
 					{
-						WankoUI.SetCountText($"あと {Mathf.CeilToInt(interval - elapsed)} 秒で次の曲");
+						WankoUI.SetCountText(holdingLid ? "⏸ 蓋を閉じるホールド中（次の曲を一時停止）" : $"あと {Mathf.CeilToInt(Math.Max(0f, interval - elapsed))} 秒で次の曲");
 					});
 					SafeUi(delegate
 					{
-						WankoUI.SetStatusText(ready ? "準備ができました" : "裏で次の曲をダウンロード中…");
+						WankoUI.SetStatusText(holdingLid ? "そのまま両手トリガーを押し続けると終了します" : (ready ? "準備ができました" : "裏で次の曲をダウンロード中…"));
 					});
 					yield return null;
-					elapsed += Time.unscaledDeltaTime;
+					if (usedDownload && prepTask.IsCompleted)
+					{
+						if (!postDlInitDone)
+						{
+							postDlInitDone = true;
+							postDlTargetWait = PostDownloadWaitHelper.GetEffectiveWaitSeconds(out postDlAutoMode, out _, out postDlSongs, out postDlPlaylists);
+							if (postDlAutoMode)
+							{
+								stabilityTracker = new PostDownloadWaitHelper.FrameStabilityTracker(postDlTargetWait, GC.CollectionCount(2));
+							}
+						}
+						if (postDlAutoMode && stabilityTracker != null)
+						{
+							stabilityTracker.Step(Time.unscaledDeltaTime, SongCoreBridge.IsLoading(), GC.CollectionCount(2), holdingLid);
+						}
+						else if (SongCoreBridge.IsLoading())
+						{
+							postDlStableElapsed = 0f;
+						}
+						else if (!holdingLid)
+						{
+							postDlStableElapsed += Time.unscaledDeltaTime;
+						}
+					}
+					if (!holdingLid)
+					{
+						elapsed += Time.unscaledDeltaTime;
+					}
 				}
 				if (prepTask != null)
 				{
@@ -1212,22 +1319,26 @@ internal static class Session
 						{
 							yield break;
 						}
+						bool holdingLid = WankoUI.IsLidHoldActive;
 						float effectiveTimeout = (Downloader.IsWaitingForSongCoreRegistration ? (timeout + 8f) : timeout);
-						if (waited >= effectiveTimeout)
+						if (!holdingLid && waited >= effectiveTimeout)
 						{
 							timedOut = true;
 							break;
 						}
 						SafeUi(delegate
 						{
-							WankoUI.SetStatusText(Downloader.IsWaitingForSongCoreRegistration ? "譜面データを登録中…（SongCore待機中）" : "湯切り中…（ロード待機中）");
+							WankoUI.SetStatusText(holdingLid ? "そのまま両手トリガーを押し続けると終了します" : (Downloader.IsWaitingForSongCoreRegistration ? "譜面データを登録中…（SongCore待機中）" : "湯切り中…（ロード待機中）"));
 						});
 						SafeUi(delegate
 						{
-							WankoUI.SetCountText($"待機 {waited:0} 秒 / 上限 {effectiveTimeout:0} 秒");
+							WankoUI.SetCountText(holdingLid ? "⏸ 蓋を閉じるホールド中（次の曲を一時停止）" : $"待機 {waited:0} 秒 / 上限 {effectiveTimeout:0} 秒");
 						});
 						yield return null;
-						waited += Time.unscaledDeltaTime;
+						if (!holdingLid)
+						{
+							waited += Time.unscaledDeltaTime;
+						}
 					}
 					if (timedOut)
 					{
@@ -1309,6 +1420,128 @@ internal static class Session
 				yield return null;
 				scSettle += Time.unscaledDeltaTime;
 			}
+			if (prepTask != null)
+			{
+				if (!postDlInitDone)
+				{
+					postDlInitDone = true;
+					postDlTargetWait = PostDownloadWaitHelper.GetEffectiveWaitSeconds(out postDlAutoMode, out _, out postDlSongs, out postDlPlaylists);
+					if (postDlAutoMode)
+					{
+						stabilityTracker = new PostDownloadWaitHelper.FrameStabilityTracker(postDlTargetWait, GC.CollectionCount(2));
+					}
+				}
+				if (postDlAutoMode && stabilityTracker != null)
+				{
+					while (State == SessionState.Interstitial && (!stabilityTracker.IsReady || WankoUI.IsLidHoldActive))
+					{
+						bool holdingLid = WankoUI.IsLidHoldActive;
+						bool scLoading = SongCoreBridge.IsLoading();
+						if (holdingLid)
+						{
+							SafeUi(delegate
+							{
+								WankoUI.SetCountText("⏸ 蓋を閉じるホールド中（次の曲を一時停止）");
+							});
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("そのまま両手トリガーを押し続けると終了します");
+							});
+						}
+						else if (scLoading)
+						{
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("SongCore の読み込み完了を待機中…");
+							});
+							SafeUi(delegate
+							{
+								WankoUI.SetCountText($"{stabilityTracker.TotalElapsed:0.0} / 上限 {postDlTargetWait:0.0} 秒");
+							});
+						}
+						else
+						{
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("FPS・読み込みの安定を待機中（安定次第すぐ開始）");
+							});
+							SafeUi(delegate
+							{
+								WankoUI.SetCountText($"{stabilityTracker.TotalElapsed:0.0} / 上限 {postDlTargetWait:0.0} 秒");
+							});
+						}
+						yield return null;
+						stabilityTracker.Step(Time.unscaledDeltaTime, SongCoreBridge.IsLoading(), GC.CollectionCount(2), holdingLid);
+					}
+					if (State != SessionState.Interstitial)
+					{
+						yield break;
+					}
+					Plugin.Log?.Info($"[BeatWanko] Interstitial stability wait finished in {stabilityTracker.TotalElapsed:0.2}s (stable={stabilityTracker.IsStable}, timedOut={stabilityTracker.TimedOut}, maxCap={postDlTargetWait:0.0}s, songs={postDlSongs}, playlists={postDlPlaylists}).");
+				}
+				else
+				{
+					Plugin.Log?.Info($"[BeatWanko] Interstitial manual post-download settle wait: target={postDlTargetWait:0.0}s, alreadySettled={postDlStableElapsed:0.0}s (songs={postDlSongs}, playlists={postDlPlaylists}).");
+					float extraLoadingWaited = 0f;
+					while (State == SessionState.Interstitial && (postDlStableElapsed < postDlTargetWait || WankoUI.IsLidHoldActive))
+					{
+						if (WankoUI.IsLidHoldActive)
+						{
+							SafeUi(delegate
+							{
+								WankoUI.SetCountText("⏸ 蓋を閉じるホールド中（次の曲を一時停止）");
+							});
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("そのまま両手トリガーを押し続けると終了します");
+							});
+						}
+						else if (SongCoreBridge.IsLoading() && extraLoadingWaited < 6f)
+						{
+							postDlStableElapsed = 0f;
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("SongCore の読み込み完了を待機中…");
+							});
+							extraLoadingWaited += Time.unscaledDeltaTime;
+						}
+						else
+						{
+							float rem = Mathf.Max(0f, postDlTargetWait - postDlStableElapsed);
+							SafeUi(delegate
+							{
+								WankoUI.SetStatusText("読み込み安定待機中（他MOD同期待ち）");
+							});
+							SafeUi(delegate
+							{
+								WankoUI.SetCountText($"あと {rem:0.0} 秒で次の曲");
+							});
+							postDlStableElapsed += Time.unscaledDeltaTime;
+						}
+						yield return null;
+					}
+					if (State != SessionState.Interstitial)
+					{
+						yield break;
+					}
+				}
+			}
+			while (State == SessionState.Interstitial && WankoUI.IsLidHoldActive)
+			{
+				SafeUi(delegate
+				{
+					WankoUI.SetCountText("⏸ 蓋を閉じるホールド中（次の曲を一時停止）");
+				});
+				SafeUi(delegate
+				{
+					WankoUI.SetStatusText("そのまま両手トリガーを押し続けると終了します");
+				});
+				yield return null;
+			}
+			if (State != SessionState.Interstitial)
+			{
+				yield break;
+			}
 			_currentDraw = draw;
 			SafeUi(delegate
 			{
@@ -1367,10 +1600,14 @@ internal static class Session
 	private static IEnumerator PauseRealtime(float seconds)
 	{
 		float t = 0f;
-		while (t < seconds && State == SessionState.Interstitial)
+		while ((t < seconds || WankoUI.IsLidHoldActive) && State == SessionState.Interstitial)
 		{
+			bool holdingLid = WankoUI.IsLidHoldActive;
 			yield return null;
-			t += Time.unscaledDeltaTime;
+			if (!holdingLid)
+			{
+				t += Time.unscaledDeltaTime;
+			}
 		}
 	}
 

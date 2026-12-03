@@ -36,6 +36,9 @@ internal sealed class SettingsHost
 	[UIComponent("start-status")]
 	public TextMeshProUGUI StartStatusText;
 
+	[UIComponent("post-download-wait-info")]
+	public TextMeshProUGUI PostDownloadWaitInfoText;
+
 	[UIAction("#post-parse")]
 	public void OnPostParse()
 	{
@@ -50,7 +53,26 @@ internal sealed class SettingsHost
 			{
 				StartStatusRow.SetActive(hasStatus);
 			}
+			RefreshPostDownloadWaitInfo(forceRefresh: true);
 			RefreshScrollLayout();
+		}
+		catch
+		{
+		}
+	}
+
+	internal void RefreshPostDownloadWaitInfo(bool forceRefresh = false)
+	{
+		try
+		{
+			if (PostDownloadWaitInfoText == null)
+			{
+				return;
+			}
+			float effective = PostDownloadWaitHelper.GetEffectiveWaitSeconds(out bool isAuto, out float autoRec, out int songs, out int playlists, forceRefresh);
+			PostDownloadWaitInfoText.text = isAuto
+				? $"現在のDL後待機：自動安定検知（安定次第すぐ開始／上限 {effective:0.0}秒：所持 {songs:N0}曲・PL {playlists:N0}個）※所持曲は待機なし"
+				: $"現在のDL後待機：手動固定 {effective:0.0}秒（自動上限推奨 {autoRec:0.0}秒：所持 {songs:N0}曲・PL {playlists:N0}個）";
 		}
 		catch
 		{
@@ -143,6 +165,34 @@ internal sealed class SettingsHost
 		set
 		{
 			Cfg.DownloadTimeoutSeconds = value;
+		}
+	}
+
+	[UIValue("auto-post-download-wait")]
+	public bool AutoPostDownloadWait
+	{
+		get
+		{
+			return Cfg.AutoPostDownloadWait;
+		}
+		set
+		{
+			Cfg.AutoPostDownloadWait = value;
+			RefreshPostDownloadWaitInfo(forceRefresh: false);
+		}
+	}
+
+	[UIValue("post-download-wait")]
+	public float PostDownloadWaitSeconds
+	{
+		get
+		{
+			return Cfg.PostDownloadWaitSeconds;
+		}
+		set
+		{
+			Cfg.PostDownloadWaitSeconds = value;
+			RefreshPostDownloadWaitInfo(forceRefresh: false);
 		}
 	}
 

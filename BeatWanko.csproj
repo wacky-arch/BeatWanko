@@ -53,6 +53,12 @@
     <Reference Include="Colors">
       <HintPath>..\..\Beat Saber_Data\Managed\Colors.dll</HintPath>
     </Reference>
+    <Reference Include="HMLib">
+      <HintPath>..\..\Beat Saber_Data\Managed\HMLib.dll</HintPath>
+    </Reference>
+    <Reference Include="VRUI">
+      <HintPath>..\..\Beat Saber_Data\Managed\VRUI.dll</HintPath>
+    </Reference>
     <Reference Include="BeatSaber.ViewSystem">
       <HintPath>..\..\Beat Saber_Data\Managed\BeatSaber.ViewSystem.dll</HintPath>
     </Reference>

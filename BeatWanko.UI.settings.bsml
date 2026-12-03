@@ -1,6 +1,6 @@
 <scrollable-settings-container spacing="0.8" pad-top="1" pad-bottom="2">
   <horizontal pref-width="90" pref-height="5.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.1.8" font-size="4.3" align="Center" />
+    <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.1.9" font-size="4.3" align="Center" />
   </horizontal>
   <horizontal spacing="2" pref-height="7.5" horizontal-fit="PreferredSize" vertical-fit="PreferredSize">
     <button text="▶ ノーマル開始" on-click="start-normal" pref-width="42" pref-height="7.5" hover-hint="下のフィルタ設定でフリープレイ（ランキング不参加）" />
@@ -19,6 +19,11 @@
   <bool-setting text="ランキング結果を自動送信する" value="enable-ranking-submission" apply-on-change="true" hover-hint="無条件 / ステップアップ / 耐久の結果をオンラインリーダーボードへ送信します" />
   <increment-setting text="曲間インターバル（秒）" value="interval-seconds" min="0" max="60" increment="1" integer-only="true" show-buttons="true" apply-on-change="true" hover-hint="次の曲が始まるまでの休憩時間（デフォルト5秒）" />
   <increment-setting text="DLタイムアウト（秒）" value="download-timeout" min="5" max="120" increment="1" integer-only="true" show-buttons="true" apply-on-change="true" hover-hint="インターバル後、ダウンロード完了を待つ上限（デフォルト15秒）。超えたら強制キャンセルして別の曲を抽選します" />
+  <bool-setting text="DL後の安定待機を自動検知（FPS・SongCore監視）" value="auto-post-download-wait" apply-on-change="true" hover-hint="ON：新規DL後にフレームと読み込みの安定を検知した瞬間に即スタートします（上限は曲数・PL数から自動設定）。OFF：下の固定秒数待ちます" />
+  <increment-setting text="DL後の開始ウェイト・手動固定（秒）" value="post-download-wait" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" hover-hint="自動検知OFF時に新規DL完了後に待つ固定時間（デフォルト2.0秒）。所持済みの曲には適用されません" />
+  <horizontal pref-width="90" pref-height="3.8" vertical-fit="PreferredSize" child-align="MiddleCenter">
+    <text id="post-download-wait-info" text="" font-size="2.8" color="#9CE5FF" align="Center" />
+  </horizontal>
   <horizontal pref-width="90" pref-height="4.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
     <text text="─── ノーマル専用フィルタ設定（ランキング3モードでは無効） ───" font-size="3.0" color="#BBBBBB" align="Center" />
   </horizontal>

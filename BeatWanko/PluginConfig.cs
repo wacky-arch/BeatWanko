@@ -8,6 +8,10 @@ public class PluginConfig
 
 	public virtual float DownloadTimeoutSeconds { get; set; } = 15f;
 
+	public virtual bool AutoPostDownloadWait { get; set; } = true;
+
+	public virtual float PostDownloadWaitSeconds { get; set; } = 2.0f;
+
 	public virtual bool EnableRankingSubmission { get; set; } = true;
 
 	public virtual string LeaderboardApiUrl { get; set; } = "https://beatwanko-api.wackimu-vr.workers.dev";

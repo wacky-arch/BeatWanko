@@ -19,7 +19,11 @@ internal static class WankoUI
 
 	private static PanelHost _panelHost;
 
+	private static DualLidController _dualLidController;
+
 	private static SummaryHost _summaryHost;
+
+	public static bool IsLidHoldActive => (UnityEngine.Object)(object)_dualLidController != null && _dualLidController.isActiveAndEnabled && _dualLidController.IsHolding;
 
 	private static MenuButton _menuButton;
 
@@ -90,6 +94,7 @@ internal static class WankoUI
 					mainFlowCoordinator.DismissFlowCoordinator(childFlowCoordinator, ViewController.AnimationDirection.Horizontal, null, immediately: true);
 				}
 				mainFlowCoordinator.PresentFlowCoordinator(_mainFlowCoordinator);
+				SettingsHost.Instance?.RefreshPostDownloadWaitInfo(forceRefresh: true);
 			}
 		}
 		catch (Exception arg)
@@ -150,6 +155,7 @@ internal static class WankoUI
 		_panelVC = null;
 		_summaryVC = null;
 		_panelHost = null;
+		_dualLidController = null;
 		_summaryHost = null;
 	}
 
@@ -162,13 +168,15 @@ internal static class WankoUI
 				return true;
 			}
 			DestroyScreenObjects();
-			_screen = FloatingScreen.CreateFloatingScreen(new Vector2(118f, 74f), createHandle: false, new Vector3(0f, 1.35f, 2.5f), Quaternion.identity, 0f, hasBackground: true);
+			_screen = FloatingScreen.CreateFloatingScreen(new Vector2(118f, 88f), createHandle: false, new Vector3(0f, 1.35f, 2.5f), Quaternion.identity, 0f, hasBackground: true);
 			((UnityEngine.Object)(object)_screen).name = "BeatWankoScreen";
 			UnityEngine.Object.DontDestroyOnLoad(((Component)(object)_screen).gameObject);
 			_panelHost = new PanelHost();
 			_panelVC = BeatSaberUI.CreateViewController<ViewController>();
 			((Component)(object)_panelVC).transform.SetParent(((Component)(object)_screen).transform, worldPositionStays: false);
 			ZenjectSingleton<BSMLParser>.Instance.Parse(GetResource("BeatWanko.UI.panel.bsml"), ((Component)(object)_panelVC).gameObject, _panelHost);
+			_dualLidController = ((Component)(object)_panelVC).gameObject.AddComponent<DualLidController>();
+			_dualLidController.Initialize(_panelHost, ((Component)(object)_panelVC).transform as RectTransform);
 			_summaryHost = new SummaryHost();
 			_summaryVC = BeatSaberUI.CreateViewController<ViewController>();
 			((Component)(object)_summaryVC).transform.SetParent(((Component)(object)_screen).transform, worldPositionStays: false);
@@ -200,17 +208,34 @@ internal static class WankoUI
 		}
 	}
 
+	public static void PrepareNewIntervalLid()
+	{
+		try
+		{
+			_dualLidController?.BeginPanelSession();
+		}
+		catch
+		{
+		}
+	}
+
 	public static void ShowPanel()
 	{
 		try
 		{
 			if (EnsureScreen())
 			{
+				bool wasVisible = (UnityEngine.Object)(object)_screen != null && ((Component)(object)_screen).gameObject.activeInHierarchy && (UnityEngine.Object)(object)_panelVC != null && ((Component)(object)_panelVC).gameObject.activeInHierarchy;
+				_screen.ScreenSize = new Vector2(118f, 88f);
 				EnsureScreenActiveBeforeRootSwitch();
 				_screen.SetRootViewController(_panelVC, ViewController.AnimationType.None);
 				if (!((Component)(object)_panelVC).gameObject.activeSelf)
 				{
 					((Component)(object)_panelVC).gameObject.SetActive(value: true);
+				}
+				if (!wasVisible)
+				{
+					_dualLidController?.BeginPanelSession();
 				}
 				Plugin.Log?.Info("[BeatWanko] Interval panel shown.");
 			}
@@ -241,6 +266,7 @@ internal static class WankoUI
 		{
 			if (EnsureScreen() && summary != null)
 			{
+				_screen.ScreenSize = new Vector2(118f, 74f);
 				EnsureScreenActiveBeforeRootSwitch();
 				_screen.SetRootViewController(_summaryVC, ViewController.AnimationType.None);
 				if (!((Component)(object)_summaryVC).gameObject.activeSelf)
