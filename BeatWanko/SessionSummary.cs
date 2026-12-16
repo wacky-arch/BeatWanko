@@ -6,6 +6,8 @@ internal sealed class SessionSummary
 {
 	public ChallengeMode Mode;
 
+	public string PresetName;
+
 	public int Cups;
 
 	public long TotalScore;

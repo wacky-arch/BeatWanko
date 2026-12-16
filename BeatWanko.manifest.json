@@ -3,8 +3,8 @@
   "id": "BeatWanko",
   "name": "BeatWanko",
   "author": "wacky",
-  "version": "1.1.9",
-  "description": "わんこそば式エンドレスMOD：4モード（ノーマル / 無条件☠️ / SS⭐️ステップアップ / 耐久💪）＋オンラインランキング連携。",
+  "version": "1.2.0",
+  "description": "わんこそば式エンドレスMOD：公式プリセット6種・カスタム詳細検索・マイプリセット＋オンラインランキング3モード。",
   "gameVersion": "1.40.8",
   "dependsOn": {
     "BSIPA": "^4.3.0"

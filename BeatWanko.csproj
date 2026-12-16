@@ -56,8 +56,17 @@
     <Reference Include="HMLib">
       <HintPath>..\..\Beat Saber_Data\Managed\HMLib.dll</HintPath>
     </Reference>
+    <Reference Include="HMUI">
+      <HintPath>..\..\Beat Saber_Data\Managed\HMUI.dll</HintPath>
+    </Reference>
     <Reference Include="VRUI">
       <HintPath>..\..\Beat Saber_Data\Managed\VRUI.dll</HintPath>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>..\..\Beat Saber_Data\Managed\UnityEngine.UIModule.dll</HintPath>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>..\..\Beat Saber_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath>
     </Reference>
     <Reference Include="BeatSaber.ViewSystem">
       <HintPath>..\..\Beat Saber_Data\Managed\BeatSaber.ViewSystem.dll</HintPath>

@@ -16,18 +16,26 @@ internal static class SongSource
 
 	public static DrawCandidate Draw(ChallengeMode mode, HashSet<string> excludeHashesUpper, int stepBand = 0)
 	{
+		return Draw(mode, excludeHashesUpper, stepBand, null);
+	}
+
+	public static DrawCandidate Draw(ChallengeMode mode, HashSet<string> excludeHashesUpper, int stepBand, FilterCriteria filter)
+	{
 		PluginConfig instance = PluginConfig.Instance;
-		if (mode == ChallengeMode.Normal && instance != null)
+		FilterCriteria effectiveFilter = mode.IsRanked() ? null : (filter ?? instance?.GetCustomFilter() ?? new FilterCriteria());
+		if (!mode.IsRanked() && effectiveFilter != null)
 		{
-			int d1 = Math.Max(0, Math.Min(4, instance.MinDifficulty));
-			int d2 = Math.Max(0, Math.Min(4, instance.MaxDifficulty));
+			int d1 = Math.Max(0, Math.Min(4, effectiveFilter.MinDifficulty));
+			int d2 = Math.Max(0, Math.Min(4, effectiveFilter.MaxDifficulty));
 			int dMin = Math.Min(d1, d2);
 			int dMax = Math.Max(d1, d2);
-			Plugin.Log?.Info($"[BeatWanko] Normal filters: diff={DifficultyName(dMin)}..{DifficultyName(dMax)}, stars={instance.MinStars:0.#}..{instance.MaxStars:0.#}, nps={instance.MinNps:0.#}..{instance.MaxNps:0.#}, len={instance.MinLengthSeconds}..{instance.MaxLengthSeconds}s, continueOnFail={instance.ContinueOnFail}");
+			Plugin.Log?.Info($"[BeatWanko] {mode} filters: diff={DifficultyName(dMin)}..{DifficultyName(dMax)}, char={effectiveFilter.CharacteristicFilter}, ss={effectiveFilter.MinScoreSaberStars:0.#}..{effectiveFilter.MaxScoreSaberStars:0.#}, bl={effectiveFilter.MinBeatLeaderStars:0.#}..{effectiveFilter.MaxBeatLeaderStars:0.#}, nps={effectiveFilter.MinNps:0.#}..{effectiveFilter.MaxNps:0.#}, len={effectiveFilter.MinLengthSeconds}..{effectiveFilter.MaxLengthSeconds}s, continueOnFail={instance?.ContinueOnFail ?? false}");
 		}
 		try
 		{
-			List<DrawCandidate> list = SongDetailsBridge.CollectCandidates(instance, excludeHashesUpper, mode, stepBand);
+			List<DrawCandidate> list = mode.IsRanked()
+				? SongDetailsBridge.CollectCandidates(instance, excludeHashesUpper, mode, stepBand)
+				: SongDetailsBridge.CollectCandidates(effectiveFilter, excludeHashesUpper);
 			if (list != null && list.Count > 0)
 			{
 				DrawCandidate drawCandidate = list[Rng.Next(list.Count)];
@@ -59,10 +67,10 @@ internal static class SongSource
 		{
 			return null;
 		}
-		return DrawFromOwnedLibrary(instance, excludeHashesUpper);
+		return DrawFromOwnedLibrary(effectiveFilter, excludeHashesUpper);
 	}
 
-	private static DrawCandidate DrawFromOwnedLibrary(PluginConfig config, HashSet<string> excludeHashesUpper)
+	private static DrawCandidate DrawFromOwnedLibrary(FilterCriteria filter, HashSet<string> excludeHashesUpper)
 	{
 		try
 		{
@@ -70,18 +78,25 @@ internal static class SongSource
 			{
 				return null;
 			}
-			int minLen = config.MinLengthSeconds;
-			int maxLen = config.MaxLengthSeconds;
+			FilterCriteria effective = filter ?? new FilterCriteria();
+			if (effective.OwnershipFilter == OwnershipFilter.UnownedOnly)
+			{
+				return null;
+			}
+			int minLen = effective.MinLengthSeconds;
+			int maxLen = effective.MaxLengthSeconds;
 			if (minLen > 0 && maxLen > 0 && minLen > maxLen)
 			{
 				int tmp = minLen;
 				minLen = maxLen;
 				maxLen = tmp;
 			}
-			int d1 = Math.Max(0, Math.Min(4, config.MinDifficulty));
-			int d2 = Math.Max(0, Math.Min(4, config.MaxDifficulty));
+			int d1 = Math.Max(0, Math.Min(4, effective.MinDifficulty));
+			int d2 = Math.Max(0, Math.Min(4, effective.MaxDifficulty));
 			int minDiff = Math.Min(d1, d2);
 			int maxDiff = Math.Max(d1, d2);
+			string preferredChar = CharacteristicFilterToSerializedName(effective.CharacteristicFilter);
+			string kw = (effective.SearchKeyword ?? string.Empty).Trim();
 			List<DrawCandidate> list = new List<DrawCandidate>();
 			foreach (BeatmapLevel item in SongCoreBridge.AllCustomLevels())
 			{
@@ -91,24 +106,40 @@ internal static class SongSource
 					continue;
 				}
 				string text = levelID.Substring("custom_level_".Length).ToUpperInvariant();
-				if ((excludeHashesUpper == null || !excludeHashesUpper.Contains(text)) && (minLen <= 0 || !(item.songDuration < (float)minLen)) && (maxLen <= 0 || !(item.songDuration > (float)maxLen)))
+				if (excludeHashesUpper != null && excludeHashesUpper.Contains(text))
 				{
-					BeatmapKey? prebuiltKey = PickKey(item, minDiff, maxDiff, null);
-					if (prebuiltKey.HasValue)
+					continue;
+				}
+				if ((minLen > 0 && item.songDuration < (float)minLen) || (maxLen > 0 && item.songDuration > (float)maxLen))
+				{
+					continue;
+				}
+				if (kw.Length > 0)
+				{
+					string mapperJoined = GetLevelMapperName(item);
+					bool kwMatch = (item.songName != null && item.songName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+						|| (item.songAuthorName != null && item.songAuthorName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+						|| (mapperJoined != null && mapperJoined.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0);
+					if (!kwMatch)
 					{
-						string displayName = (string.IsNullOrWhiteSpace(item.songAuthorName) ? (item.songName ?? string.Empty) : (item.songName + " / " + item.songAuthorName));
-						list.Add(new DrawCandidate
-						{
-							HashUpper = text,
-							LevelId = levelID,
-							DisplayName = displayName,
-							MapperName = GetLevelMapperName(item),
-							DifficultyRank = (int)prebuiltKey.Value.difficulty,
-							CharacteristicName = prebuiltKey.Value.beatmapCharacteristic?.serializedName,
-							OwnedLevel = item,
-							PrebuiltKey = prebuiltKey
-						});
+						continue;
 					}
+				}
+				BeatmapKey? prebuiltKey = PickKey(item, minDiff, maxDiff, preferredChar);
+				if (prebuiltKey.HasValue && (preferredChar == null || string.Equals(prebuiltKey.Value.beatmapCharacteristic?.serializedName, preferredChar, StringComparison.Ordinal)))
+				{
+					string displayName = (string.IsNullOrWhiteSpace(item.songAuthorName) ? (item.songName ?? string.Empty) : (item.songName + " / " + item.songAuthorName));
+					list.Add(new DrawCandidate
+					{
+						HashUpper = text,
+						LevelId = levelID,
+						DisplayName = displayName,
+						MapperName = GetLevelMapperName(item),
+						DifficultyRank = (int)prebuiltKey.Value.difficulty,
+						CharacteristicName = prebuiltKey.Value.beatmapCharacteristic?.serializedName,
+						OwnedLevel = item,
+						PrebuiltKey = prebuiltKey
+					});
 				}
 			}
 			if (list.Count == 0)
@@ -125,6 +156,21 @@ internal static class SongSource
 			Plugin.Log?.Error($"[BeatWanko] Library draw failed: {arg}");
 			return null;
 		}
+	}
+
+	private static string CharacteristicFilterToSerializedName(CharacteristicFilter filter)
+	{
+		return filter switch
+		{
+			CharacteristicFilter.StandardOnly => "Standard",
+			CharacteristicFilter.OneSaber => "OneSaber",
+			CharacteristicFilter.NoArrows => "NoArrows",
+			CharacteristicFilter.Degree90 => "90Degree",
+			CharacteristicFilter.Degree360 => "360Degree",
+			CharacteristicFilter.Lightshow => "Lightshow",
+			CharacteristicFilter.Lawless => "Lawless",
+			_ => null,
+		};
 	}
 
 	public static bool TryBuildKey(DrawCandidate draw, BeatmapLevel level, out BeatmapKey key)
@@ -152,8 +198,11 @@ internal static class SongSource
 				key = exactKey.Value;
 				return key.IsValid();
 			}
+			FilterCriteria activeFilter = Session.ActiveFilter ?? PluginConfig.Instance?.GetCustomFilter();
+			int fallbackMin = activeFilter?.MinDifficulty ?? 0;
+			int fallbackMax = activeFilter?.MaxDifficulty ?? 4;
 			BeatmapKey? beatmapKey = PickKey(level, draw.DifficultyRank, draw.DifficultyRank, draw.CharacteristicName)
-				?? PickKey(level, PluginConfig.Instance.MinDifficulty, PluginConfig.Instance.MaxDifficulty, draw.CharacteristicName)
+				?? PickKey(level, fallbackMin, fallbackMax, draw.CharacteristicName)
 				?? PickKey(level, 0, 4, null);
 			if (!beatmapKey.HasValue)
 			{

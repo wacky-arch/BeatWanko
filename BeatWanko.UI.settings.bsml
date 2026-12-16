@@ -1,39 +1,290 @@
-<scrollable-settings-container spacing="0.8" pad-top="1" pad-bottom="2">
-  <horizontal pref-width="90" pref-height="5.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.1.9" font-size="4.3" align="Center" />
-  </horizontal>
-  <horizontal spacing="2" pref-height="7.5" horizontal-fit="PreferredSize" vertical-fit="PreferredSize">
-    <button text="▶ ノーマル開始" on-click="start-normal" pref-width="42" pref-height="7.5" hover-hint="下のフィルタ設定でフリープレイ（ランキング不参加）" />
-    <button text="☠️ 無条件ランキング" on-click="start-unconditional" pref-width="42" pref-height="7.5" hover-hint="フィルタ無しの完全ランダム（全モディファイアOFF・Fail終了）" />
-  </horizontal>
-  <horizontal spacing="2" pref-height="7.5" horizontal-fit="PreferredSize" vertical-fit="PreferredSize">
-    <button text="⭐️ SSステップアップ" on-click="start-stepup" pref-width="42" pref-height="7.5" hover-hint="ScoreSaber ★0.00〜1.99（1曲目）〜★14台を順番に攻略（全モディファイアOFF・Failまたは14曲完走で終了）" />
-    <button text="💪 耐久ランキング" on-click="start-endurance" pref-width="42" pref-height="7.5" hover-hint="NPS 8.0以下のみ・曲中ポーズ完全禁止（全モディファイアOFF・Fail終了）" />
-  </horizontal>
-  <horizontal spacing="2" pref-height="6.5" horizontal-fit="PreferredSize" vertical-fit="PreferredSize">
-    <button text="🌐 Webランキングを見る" on-click="open-ranking-web" pref-width="46" pref-height="6.5" hover-hint="ブラウザでBeatWankoオンラインランキング（Webページ）を開きます" />
-  </horizontal>
-  <horizontal id="start-status-row" pref-width="90" pref-height="4.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text id="start-status" text="" font-size="3.2" align="Center" overflow-mode="Ellipsis" word-wrapping="false" />
-  </horizontal>
-  <bool-setting text="ランキング結果を自動送信する" value="enable-ranking-submission" apply-on-change="true" hover-hint="無条件 / ステップアップ / 耐久の結果をオンラインリーダーボードへ送信します" />
-  <increment-setting text="曲間インターバル（秒）" value="interval-seconds" min="0" max="60" increment="1" integer-only="true" show-buttons="true" apply-on-change="true" hover-hint="次の曲が始まるまでの休憩時間（デフォルト5秒）" />
-  <increment-setting text="DLタイムアウト（秒）" value="download-timeout" min="5" max="120" increment="1" integer-only="true" show-buttons="true" apply-on-change="true" hover-hint="インターバル後、ダウンロード完了を待つ上限（デフォルト15秒）。超えたら強制キャンセルして別の曲を抽選します" />
-  <bool-setting text="DL後の安定待機を自動検知（FPS・SongCore監視）" value="auto-post-download-wait" apply-on-change="true" hover-hint="ON：新規DL後にフレームと読み込みの安定を検知した瞬間に即スタートします（上限は曲数・PL数から自動設定）。OFF：下の固定秒数待ちます" />
-  <increment-setting text="DL後の開始ウェイト・手動固定（秒）" value="post-download-wait" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" hover-hint="自動検知OFF時に新規DL完了後に待つ固定時間（デフォルト2.0秒）。所持済みの曲には適用されません" />
-  <horizontal pref-width="90" pref-height="3.8" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text id="post-download-wait-info" text="" font-size="2.8" color="#9CE5FF" align="Center" />
-  </horizontal>
-  <horizontal pref-width="90" pref-height="4.5" vertical-fit="PreferredSize" child-align="MiddleCenter">
-    <text text="─── ノーマル専用フィルタ設定（ランキング3モードでは無効） ───" font-size="3.0" color="#BBBBBB" align="Center" />
-  </horizontal>
-  <bool-setting text="Failしても次の曲へ（ノーマル専用・練習モード）" value="continue-on-fail" apply-on-change="true" hover-hint="オフ：Failでチャレンジ終了／オン：止めずに次の曲へ（※ランキング時は常にFail終了）" />
-  <dropdown-list-setting text="抽選する難易度の下限" value="min-difficulty" options="difficulty-options" apply-on-change="true" />
-  <dropdown-list-setting text="抽選する難易度の上限" value="max-difficulty" options="difficulty-options" apply-on-change="true" />
-  <increment-setting text="★下限（0 = 制限なし）" value="min-stars" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" hover-hint="ScoreSaberの★（ランク譜面のみが対象になります）" />
-  <increment-setting text="★上限（0 = 制限なし）" value="max-stars" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" />
-  <increment-setting text="NPS 下限（0 = 制限なし）" value="min-nps" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" hover-hint="1秒あたりのノーツ数" />
-  <increment-setting text="NPS 上限（0 = 制限なし）" value="max-nps" min="0" max="15" increment="0.5" show-buttons="true" apply-on-change="true" />
-  <increment-setting text="曲長 下限・秒（0 = 制限なし）" value="min-length" min="0" max="900" increment="10" integer-only="true" show-buttons="true" apply-on-change="true" />
-  <increment-setting text="曲長 上限・秒（0 = 制限なし）" value="max-length" min="0" max="900" increment="10" integer-only="true" show-buttons="true" apply-on-change="true" />
-</scrollable-settings-container>
+<bg id="settings-root">
+  <vertical pref-width="112" pref-height="78" spacing="0.5" pad="0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+    <horizontal pref-width="110" pref-height="4.6" vertical-fit="PreferredSize" child-align="MiddleCenter">
+      <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.2.0" font-size="4.2" align="Center" />
+    </horizontal>
+    <horizontal id="start-status-row" pref-width="110" pref-height="3.8" vertical-fit="PreferredSize" child-align="MiddleCenter">
+      <text id="start-status" text="" font-size="3.3" color="#FFE082" align="Center" overflow-mode="Ellipsis" word-wrapping="false" />
+    </horizontal>
+    <tab-selector id="main-tab-selector" tab-tag="main-tabs" pref-width="108" pref-height="5.8" />
+    <stack pref-width="110" pref-height="61">
+
+      <!-- Tab 1: プリセット -->
+      <tab tags="main-tabs" tab-name="プリセット">
+        <vertical pref-width="108" pref-height="60" spacing="0.5" pad-top="0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+          <horizontal pref-width="106" pref-height="3.8" child-align="MiddleCenter">
+            <text id="mod-detect-info" text="公式プリセット（ランキング対象外）" font-size="3.0" color="#9CE5FF" align="Center" overflow-mode="Ellipsis" word-wrapping="false" />
+          </horizontal>
+
+          <!-- 公式プリセット 2列×3行 -->
+          <horizontal pref-width="108" pref-height="5.8" spacing="1.4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-jpop-beginner" text="▶ JPOP 初級" on-click="start-official-jpop-beginner" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="JPOP・アニソン・ボカロ／Easy〜Hard／NPS 1.5〜3.2／評価80%+・Upvote 10+／Curated・Verified・2022年以降" />
+              <button text="読込" on-click="load-official-jpop-beginner" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-world-beginner" text="▶ 全世界 初級" on-click="start-official-world-beginner" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="全ジャンル／Easy〜Hard／NPS 1.5〜3.2／評価85%+・Upvote 20+／Curated・Verified・2022年以降" />
+              <button text="読込" on-click="load-official-world-beginner" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+          </horizontal>
+
+          <horizontal pref-width="108" pref-height="5.8" spacing="1.4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-jpop-intermediate" text="▶ JPOP 中級" on-click="start-official-jpop-intermediate" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="JPOP・アニソン・ボカロ／Normal〜Expert／NPS 3.2〜5.2／評価80%+・Upvote 10+" />
+              <button text="読込" on-click="load-official-jpop-intermediate" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-world-intermediate" text="▶ 全世界 中級" on-click="start-official-world-intermediate" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="全ジャンル／Normal〜Expert／NPS 3.2〜5.2／評価85%+・Upvote 20+" />
+              <button text="読込" on-click="load-official-world-intermediate" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+          </horizontal>
+
+          <horizontal pref-width="108" pref-height="5.8" spacing="1.4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-jpop-advanced" text="▶ JPOP 上級" on-click="start-official-jpop-advanced" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="JPOP・アニソン・ボカロ／Hard〜Expert+／NPS 5.2〜8.5／評価80%+・Upvote 10+" />
+              <button text="読込" on-click="load-official-jpop-advanced" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+            <horizontal pref-width="53.2" pref-height="5.8" spacing="0.6" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <button id="official-btn-world-advanced" text="▶ 全世界 上級" on-click="start-official-world-advanced" pref-width="43.4" pref-height="5.8" font-size="3.1" pad="0" hover-hint="全ジャンル／Hard〜Expert+／NPS 5.2〜8.5／評価85%+・Upvote 20+" />
+              <button text="読込" on-click="load-official-world-advanced" pref-width="9.2" pref-height="5.8" font-size="2.9" pad="0" hover-hint="この条件をカスタムタブへ読み込みます" />
+            </horizontal>
+          </horizontal>
+
+          <!-- マイプリセット一覧 -->
+          <horizontal pref-width="106" pref-height="4.2" spacing="1" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <text id="my-presets-header" text="マイプリセット（0件）" font-size="3.2" color="#FFD875" align="MidlineLeft" pref-width="76" pref-height="4.0" />
+            <button text="＋ カスタムで作成" on-click="switch-to-custom" pref-width="29" pref-height="4.2" font-size="2.9" pad="0" />
+          </horizontal>
+          <scroll-view id="my-presets-scroll" pref-width="106" min-height="20" pref-height="20" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+            <vertical id="my-presets-container" pref-width="96" spacing="0.6" pad-top="0" pad-bottom="0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperLeft">
+              <text id="my-presets-empty" text="保存されたマイプリセットはありません（「カスタム」タブの「💾 保存」で追加できます）" font-size="3.0" color="#AAAAAA" align="Center" pref-width="94" min-height="5.6" pref-height="5.6" />
+            </vertical>
+          </scroll-view>
+
+          <horizontal pref-width="102" min-height="5.8" pref-height="5.8" child-control-height="true" child-expand-height="false" child-align="MiddleCenter">
+            <bool-setting text="Failしても次の曲へ（プリセット／カスタム共通）" value="continue-on-fail" get-event="sync-common" apply-on-change="true" min-width="100" pref-width="100" min-height="5.6" pref-height="5.6" hover-hint="オフ：Failでチャレンジ終了／オン：止めずに次の曲へ（※ランキング時は常にFail終了）" />
+          </horizontal>
+        </vertical>
+      </tab>
+
+      <!-- Tab 2: ランキング -->
+      <tab tags="main-tabs" tab-name="ランキング">
+        <vertical pref-width="108" pref-height="60" spacing="1.8" pad-top="1" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+          <text text="─── オンラインランキング対象チャレンジ ───" font-size="3.7" color="#FFD875" align="Center" pref-width="104" pref-height="4.4" />
+          <text text="※ 全モディファイアOFF固定・Noodle/Mapping Extensions除外固定・Failでチャレンジ終了" font-size="3.0" color="#CCCCCC" align="Center" pref-width="104" pref-height="4.0" />
+          <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
+            <button text="☠️ 無条件ランキング" on-click="start-unconditional" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="フィルタ無しの完全ランダム（全モディファイアOFF・Fail終了）" />
+            <text text="全曲から完全ランダム。1曲でも多く完食しよう！" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
+          </horizontal>
+          <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
+            <button text="⭐️ SSステップアップ" on-click="start-stepup" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="ScoreSaber ★0.00〜1.99（1曲目）〜★14台を順番に攻略（全モディファイアOFF・Failまたは14曲完走で終了）" />
+            <text text="ScoreSaber ★0〜1台から★14台まで14曲連続攻略！" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
+          </horizontal>
+          <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
+            <button text="💪 耐久ランキング" on-click="start-endurance" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="NPS 8.0以下のみ・曲中ポーズ完全禁止（全モディファイアOFF・Fail終了）" />
+            <text text="NPS 8.0以下限定・曲中ポーズ完全禁止の持久戦！" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
+          </horizontal>
+          <vertical pref-width="102" pref-height="11.6" spacing="0.8" pad-top="1" child-align="MiddleCenter" child-control-height="true" child-expand-height="false">
+            <text id="ranking-web-url" text="Webランキング: https://beatwanko.pages.dev/" font-size="3.0" color="#9CE5FF" align="Center" pref-width="100" pref-height="3.8" />
+            <button text="🌐 Webランキングを見る" on-click="open-ranking-web" pref-width="54" pref-height="7.2" font-size="3.6" hover-hint="ブラウザでBeatWankoオンラインランキング（Webページ）を開きます" />
+          </vertical>
+        </vertical>
+      </tab>
+
+      <!-- Tab 3: カスタム -->
+      <tab tags="main-tabs" tab-name="カスタム">
+        <vertical pref-width="108" pref-height="60" spacing="0.8" pad-top="0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+          <horizontal pref-width="106" pref-height="6.2" spacing="1.0" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <button text="▶ カスタム開始" on-click="start-normal" pref-width="31" pref-height="6.0" font-size="3.4" pad="0" hover-hint="現在のカスタム条件でフリープレイを開始します（ランキング対象外）" />
+            <text id="custom-count-text" text="該当: 集計中…" font-size="3.3" color="#9CE5FF" align="Center" pref-width="31" pref-height="6.0" overflow-mode="Ellipsis" word-wrapping="false" />
+            <button text="💾 保存" on-click="save-preset-prompt" pref-width="20" pref-height="6.0" font-size="3.2" pad="0" hover-hint="現在の条件に名前を付けてマイプリセットへ保存します" />
+            <button text="↺ リセット" on-click="reset-custom-filter" pref-width="21" pref-height="6.0" font-size="3.2" pad="0" hover-hint="カスタム条件を初期値に戻します" />
+          </horizontal>
+
+          <scroll-view id="custom-scroll" pref-width="106" min-height="52" pref-height="52" spacing="1.0" pad-top="1" pad-bottom="2" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+
+            <!-- セクション1: 基本条件 -->
+            <text text="─── 基本条件 ───" font-size="3.4" color="#FFD875" align="Center" min-width="92" pref-width="92" min-height="4.4" pref-height="4.4" />
+            <bool-setting text="Failしても次の曲へ（プリセット／カスタム共通）" value="continue-on-fail" get-event="sync-common" apply-on-change="true" min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" hover-hint="オフ：Failでチャレンジ終了／オン：止めずに次の曲へ" />
+            <dropdown-list-setting text="難易度 下限" value="min-difficulty" options="difficulty-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" />
+            <dropdown-list-setting text="難易度 上限" value="max-difficulty" options="difficulty-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" />
+            <dropdown-list-setting text="ゲームモード (Characteristic)" value="characteristic-filter" options="characteristic-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" />
+            <dropdown-list-setting text="所持状態" value="ownership-filter" options="ownership-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" hover-hint="PCに既にDL済みの曲／未所持の曲で絞り込みます" />
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="NPS 下限" value="min-nps" min="0" max="20" increment="0.1" show-buttons="true" formatter="fmt-nps-min" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-min-nps" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="NPS 上限" value="max-nps" min="0" max="20" increment="0.1" show-buttons="true" formatter="fmt-nps-max" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-nps" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="曲長 下限（秒）" value="min-length" min="0" max="900" increment="10" integer-only="true" show-buttons="true" formatter="fmt-len-min" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-min-length" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="曲長 上限（秒）" value="max-length" min="0" max="900" increment="10" integer-only="true" show-buttons="true" formatter="fmt-len-max" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-length" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="BPM 下限" value="min-bpm" min="0" max="400" increment="5" show-buttons="true" formatter="fmt-bpm-min" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-min-bpm" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="BPM 上限" value="max-bpm" min="0" max="400" increment="5" show-buttons="true" formatter="fmt-bpm-max" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-bpm" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="NJS 下限" value="min-njs" min="0" max="30" increment="1" show-buttons="true" formatter="fmt-njs-min" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-min-njs" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="NJS 上限" value="max-njs" min="0" max="30" increment="1" show-buttons="true" formatter="fmt-njs-max" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-njs" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <!-- セクション2: ランク・★ -->
+            <text text="─── ランク・★ ───" font-size="3.4" color="#FFD875" align="Center" min-width="92" pref-width="92" min-height="4.4" pref-height="4.4" />
+            <dropdown-list-setting text="ランク状態" value="ranked-filter" options="ranked-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" />
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="ScoreSaber ★ 下限" value="min-ss-stars" min="0" max="15" increment="0.5" show-buttons="true" formatter="fmt-star-min-ss" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="0より大きい値を指定するとScoreSaber Ranked譜面のみ対象になります" />
+              <button text="✎" on-click="edit-min-ss-stars" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="ScoreSaber ★ 上限" value="max-ss-stars" min="0" max="15" increment="0.5" show-buttons="true" formatter="fmt-star-max-ss" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-ss-stars" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="BeatLeader ★ 下限" value="min-bl-stars" min="0" max="15" increment="0.5" show-buttons="true" formatter="fmt-star-min-bl" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="0より大きい値を指定するとBeatLeader Ranked譜面のみ対象になります" />
+              <button text="✎" on-click="edit-min-bl-stars" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="BeatLeader ★ 上限" value="max-bl-stars" min="0" max="15" increment="0.5" show-buttons="true" formatter="fmt-star-max-bl" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-bl-stars" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <!-- セクション3: 評価・品質・Mod -->
+            <text text="─── 評価・品質・Mod ───" font-size="3.4" color="#FFD875" align="Center" min-width="92" pref-width="92" min-height="4.4" pref-height="4.4" />
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="高評価率 下限（%）" value="min-rating" min="0" max="100" increment="5" show-buttons="true" formatter="fmt-pct-min" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-min-rating" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="高評価率 上限（%）" value="max-rating" min="0" max="100" increment="5" show-buttons="true" formatter="fmt-pct-max" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" />
+              <button text="✎" on-click="edit-max-rating" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="最小 Upvote 数" value="min-upvotes" min="0" max="500" increment="5" integer-only="true" show-buttons="true" formatter="fmt-upvotes" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="直接入力（✎）では500超の値も指定できます" />
+              <button text="✎" on-click="edit-min-upvotes" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力（500超も指定可）" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <slider-setting text="公開年（以降）" value="min-upload-year" min="2017" max="2026" increment="1" integer-only="true" show-buttons="true" formatter="fmt-year" get-event="sync-custom" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="左端(2017)または直接入力で0を指定すると制限なしになります" />
+              <button text="✎" on-click="edit-min-upload-year" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="0（制限なし）または西暦年（例: 2022）を直接入力" />
+            </horizontal>
+
+            <bool-setting text="Curated（公式推薦）譜面のみ" value="curated-only" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" />
+            <bool-setting text="Verified Mapper（認定マッパー）のみ" value="verified-mapper-only" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" />
+            <bool-setting text="AI自動生成譜面を除外" value="exclude-ai-maps" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" />
+
+            <dropdown-list-setting text="Noodle Extensions" value="noodle-mod-filter" options="mod-req-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" hover-hint="自動検出：導入済み環境では許可、未導入環境では除外します" />
+            <dropdown-list-setting text="Mapping Extensions" value="mapping-ext-mod-filter" options="mod-req-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" hover-hint="自動検出：導入済み環境では許可、未導入環境では除外します" />
+            <dropdown-list-setting text="Chroma" value="chroma-mod-filter" options="chroma-options" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="7.2" pref-height="7.2" />
+
+            <!-- セクション4: ジャンル・スタイル・キーワード -->
+            <text text="─── ジャンル・スタイル・キーワード ───" font-size="3.4" color="#FFD875" align="Center" min-width="92" pref-width="92" min-height="4.4" pref-height="4.4" />
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <text text="ジャンル" font-size="3.3" align="MidlineLeft" pref-width="20" min-height="5.4" pref-height="5.4" />
+              <text id="genre-summary-text" text="指定なし（全ジャンル）" font-size="3.0" color="#CCCCCC" align="MidlineRight" pref-width="51" min-height="5.4" pref-height="5.4" overflow-mode="Ellipsis" word-wrapping="false" />
+              <button text="選択..." on-click="open-genre-modal" pref-width="19" min-height="5.4" pref-height="5.4" font-size="3.1" pad="0" />
+            </horizontal>
+            <bool-setting text="日本語タイトル救済（かな・カナ含む曲もジャンル一致）" value="enable-japanese-title-rescue" get-event="sync-custom" apply-on-change="true" min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" hover-hint="ジャンル指定時、曲名・アーティスト名にひらがな／カタカナを含む曲も対象にします" />
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <text text="マップスタイル" font-size="3.3" align="MidlineLeft" pref-width="24" min-height="5.4" pref-height="5.4" />
+              <text id="style-summary-text" text="指定なし（全スタイル）" font-size="3.0" color="#CCCCCC" align="MidlineRight" pref-width="47" min-height="5.4" pref-height="5.4" overflow-mode="Ellipsis" word-wrapping="false" />
+              <button text="選択..." on-click="open-style-modal" pref-width="19" min-height="5.4" pref-height="5.4" font-size="3.1" pad="0" />
+            </horizontal>
+
+            <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+              <text text="キーワード" font-size="3.3" align="MidlineLeft" pref-width="20" min-height="5.4" pref-height="5.4" />
+              <text id="keyword-summary-text" text="なし" font-size="3.0" color="#CCCCCC" align="MidlineRight" pref-width="43.5" min-height="5.4" pref-height="5.4" overflow-mode="Ellipsis" word-wrapping="false" />
+              <button text="入力..." on-click="edit-search-keyword" pref-width="18" min-height="5.4" pref-height="5.4" font-size="3.1" pad="0" />
+              <button text="✕" on-click="clear-search-keyword" pref-width="7.5" min-height="5.4" pref-height="5.4" font-size="3.1" pad="0" />
+            </horizontal>
+          </scroll-view>
+        </vertical>
+      </tab>
+
+      <!-- Tab 4: 設定 -->
+      <tab tags="main-tabs" tab-name="設定">
+        <scrollable-settings-container id="settings-scroll" spacing="1.2" pad-top="1" pad-bottom="2" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+          <bool-setting text="ランキング結果を自動送信する" value="enable-ranking-submission" apply-on-change="true" min-width="92" pref-width="92" min-height="6.2" pref-height="6.2" hover-hint="無条件 / ステップアップ / 耐久の結果をオンラインリーダーボードへ送信します" />
+          <horizontal min-width="92" pref-width="92" min-height="6.2" pref-height="6.2" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <slider-setting text="曲間インターバル（秒）" value="interval-seconds" min="0" max="60" increment="1" integer-only="true" show-buttons="true" formatter="fmt-sec-int" get-event="sync-settings" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="次の曲が始まるまでの休憩時間（デフォルト5秒）" />
+            <button text="✎" on-click="edit-interval-seconds" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+          </horizontal>
+          <horizontal min-width="92" pref-width="92" min-height="6.2" pref-height="6.2" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <slider-setting text="DLタイムアウト（秒）" value="download-timeout" min="5" max="120" increment="1" integer-only="true" show-buttons="true" formatter="fmt-sec-int" get-event="sync-settings" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="インターバル後、ダウンロード完了を待つ上限（デフォルト15秒）" />
+            <button text="✎" on-click="edit-download-timeout" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+          </horizontal>
+          <bool-setting text="DL後の安定待機を自動検知（FPS・SongCore監視）" value="auto-post-download-wait" apply-on-change="true" min-width="92" pref-width="92" min-height="6.2" pref-height="6.2" hover-hint="ON：新規DL後にフレームと読み込みの安定を検知した瞬間に即スタートします。OFF：下の固定秒数待ちます" />
+          <horizontal min-width="92" pref-width="92" min-height="6.2" pref-height="6.2" spacing="1.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <slider-setting text="DL後の開始ウェイト・手動固定（秒）" value="post-download-wait" min="0" max="15" increment="0.5" show-buttons="true" formatter="fmt-sec-dec" get-event="sync-settings" apply-on-change="true" min-width="82" pref-width="82" min-height="5.8" pref-height="5.8" hover-hint="自動検知OFF時に新規DL完了後に待つ固定時間（デフォルト2.0秒）" />
+            <button text="✎" on-click="edit-post-download-wait" min-width="8.0" pref-width="8.0" min-height="5.4" pref-height="5.4" font-size="3.2" pad="0" hover-hint="VRキーボードで直接数値を入力" />
+          </horizontal>
+          <horizontal min-width="92" pref-width="92" min-height="6.0" pref-height="6.0" horizontal-fit="Unconstrained" vertical-fit="Unconstrained" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+            <text id="post-download-wait-info" text="" font-size="3.1" color="#9CE5FF" align="Center" min-width="92" pref-width="92" min-height="5.8" pref-height="5.8" />
+          </horizontal>
+        </scrollable-settings-container>
+      </tab>
+
+    </stack>
+  </vertical>
+
+  <!-- 共有 VR キーボードモーダル -->
+  <modal-keyboard id="shared-keyboard" show-event="show-keyboard" value="keyboard-text" on-enter="on-keyboard-enter" clear-on-open="false" click-off-closes="true" />
+
+  <!-- ジャンル複数選択モーダル -->
+  <modal id="genre-modal" show-event="show-genre-modal" hide-event="hide-genre-modal" size-delta-x="106" size-delta-y="66" click-off-closes="true" move-to-center="true">
+    <vertical pref-width="102" pref-height="62" pad="2" spacing="1.2" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+      <text text="ジャンル選択（複数選択・OR一致／未選択＝全ジャンル）" font-size="3.6" color="#FFD875" align="Center" pref-width="98" pref-height="4.6" />
+      <vertical id="genre-grid-container" pref-width="98" pref-height="45" spacing="1.0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter" />
+      <horizontal pref-width="98" pref-height="6.2" spacing="4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+        <button text="すべて解除" on-click="clear-genres" pref-width="32" pref-height="6.0" font-size="3.4" />
+        <button text="決定 / 閉じる" on-click="close-genre-modal" pref-width="36" pref-height="6.0" font-size="3.4" />
+      </horizontal>
+    </vertical>
+  </modal>
+
+  <!-- マップスタイル複数選択モーダル -->
+  <modal id="style-modal" show-event="show-style-modal" hide-event="hide-style-modal" size-delta-x="104" size-delta-y="40" click-off-closes="true" move-to-center="true">
+    <vertical pref-width="100" pref-height="36" pad="2" spacing="1.4" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
+      <text text="マップスタイル選択（複数選択・OR一致／未選択＝全スタイル）" font-size="3.5" color="#FFD875" align="Center" pref-width="96" pref-height="4.6" />
+      <vertical id="style-grid-container" pref-width="96" pref-height="18" spacing="1.0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter" />
+      <horizontal pref-width="96" pref-height="6.2" spacing="4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+        <button text="すべて解除" on-click="clear-styles" pref-width="30" pref-height="6.0" font-size="3.4" />
+        <button text="決定 / 閉じる" on-click="close-style-modal" pref-width="34" pref-height="6.0" font-size="3.4" />
+      </horizontal>
+    </vertical>
+  </modal>
+
+  <!-- 確認モーダル（上書き／削除） -->
+  <modal id="confirm-modal" show-event="show-confirm-modal" hide-event="hide-confirm-modal" size-delta-x="84" size-delta-y="34" click-off-closes="true" move-to-center="true">
+    <vertical pref-width="80" pref-height="30" pad="2" spacing="1.5" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+      <text id="confirm-title" text="確認" font-size="3.9" color="#FFD875" align="Center" pref-width="76" pref-height="4.8" />
+      <text id="confirm-message" text="" font-size="3.2" align="Center" pref-width="76" pref-height="9.2" />
+      <horizontal pref-width="76" pref-height="6.2" spacing="4" child-control-width="true" child-expand-width="false" child-align="MiddleCenter">
+        <button id="confirm-ok-btn" text="実行" on-click="confirm-modal-ok" pref-width="30" pref-height="6.0" font-size="3.4" />
+        <button text="キャンセル" on-click="confirm-modal-cancel" pref-width="30" pref-height="6.0" font-size="3.4" />
+      </horizontal>
+    </vertical>
+  </modal>
+</bg>

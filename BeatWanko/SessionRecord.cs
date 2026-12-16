@@ -8,6 +8,8 @@ public class SessionRecord
 
 	public string Mode;
 
+	public string PresetName;
+
 	public string EndReason;
 
 	public int Cups;

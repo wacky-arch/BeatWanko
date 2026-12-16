@@ -24,5 +24,9 @@ internal sealed class WankoMainViewController : ViewController
 				Plugin.Log?.Error($"[BeatWanko] Failed to parse main ViewController BSML: {arg}");
 			}
 		}
+		else
+		{
+			SettingsHost.Instance?.OnViewActivated();
+		}
 	}
 }

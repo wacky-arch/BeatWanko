@@ -50,6 +50,108 @@ internal static class SongCoreBridge
 
 	private static FieldInfo _customLevelLoaderSaveDataField;
 
+	private static bool _capabilitiesProbeDone;
+
+	private static PropertyInfo _capabilitiesProp;
+
+	private static FieldInfo _capabilitiesField;
+
+	public static bool HasCapability(string capabilityName)
+	{
+		if (string.IsNullOrEmpty(capabilityName) || !Available)
+		{
+			return false;
+		}
+		try
+		{
+			EnsureCapabilitiesProbe();
+			object raw = null;
+			if (_capabilitiesProp != null)
+			{
+				raw = _capabilitiesProp.GetValue(null);
+			}
+			else if (_capabilitiesField != null)
+			{
+				raw = _capabilitiesField.GetValue(null);
+			}
+			if (raw is IEnumerable enumerable)
+			{
+				foreach (object item in enumerable)
+				{
+					if (item is string s && string.Equals(s, capabilityName, StringComparison.OrdinalIgnoreCase))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		catch
+		{
+		}
+		return false;
+	}
+
+	public static bool HasNoodleExtensions()
+	{
+		return HasCapability("Noodle Extensions");
+	}
+
+	public static bool HasMappingExtensions()
+	{
+		return HasCapability("Mapping Extensions");
+	}
+
+	public static HashSet<string> GetOwnedLevelHashesUpper()
+	{
+		HashSet<string> set = new HashSet<string>(StringComparer.Ordinal);
+		try
+		{
+			foreach (BeatmapLevel level in AllCustomLevels())
+			{
+				string levelId = level?.levelID;
+				if (!string.IsNullOrEmpty(levelId) && levelId.StartsWith("custom_level_", StringComparison.Ordinal))
+				{
+					string hash = levelId.Substring("custom_level_".Length).ToUpperInvariant();
+					if (!string.IsNullOrEmpty(hash))
+					{
+						set.Add(hash);
+					}
+				}
+			}
+		}
+		catch
+		{
+		}
+		return set;
+	}
+
+	private static void EnsureCapabilitiesProbe()
+	{
+		if (_capabilitiesProbeDone)
+		{
+			return;
+		}
+		_capabilitiesProbeDone = true;
+		try
+		{
+			Type collectionsType = Type.GetType("SongCore.Collections, SongCore");
+			if (collectionsType == null)
+			{
+				Assembly asm = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault((Assembly a) => string.Equals(a.GetName().Name, "SongCore", StringComparison.OrdinalIgnoreCase));
+				collectionsType = asm?.GetType("SongCore.Collections");
+			}
+			if (collectionsType != null)
+			{
+				BindingFlags staticFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+				_capabilitiesProp = collectionsType.GetProperty("capabilities", staticFlags);
+				_capabilitiesField = collectionsType.GetField("_capabilities", staticFlags);
+			}
+		}
+		catch
+		{
+		}
+	}
+
 	public static bool Available
 	{
 		get

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using SongDetailsCache;
@@ -18,9 +19,57 @@ internal static class SongDetailsImpl
 		public float Stars;
 	}
 
+	private sealed class CompiledFilter
+	{
+		public int MinDifficulty;
+		public int MaxDifficulty;
+		public float MinNps;
+		public float MaxNps;
+		public int MinLengthSeconds;
+		public int MaxLengthSeconds;
+		public CharacteristicFilter CharacteristicFilter;
+		public float MinBpm;
+		public float MaxBpm;
+		public float MinNjs;
+		public float MaxNjs;
+		public OwnershipFilter OwnershipFilter;
+		public HashSet<string> OwnedHashesUpper;
+		public RankedFilter RankedFilter;
+		public float MinSsStars;
+		public float MaxSsStars;
+		public float MinBlStars;
+		public float MaxBlStars;
+		public float MinRatingPercent;
+		public float MaxRatingPercent;
+		public int MinUpvotes;
+		public bool CuratedOnly;
+		public bool VerifiedMapperOnly;
+		public bool ExcludeAiMaps;
+		public ModRequirementFilter NoodleFilter;
+		public ModRequirementFilter MappingExtFilter;
+		public ChromaFilter ChromaFilter;
+		public bool HasNoodleCapability;
+		public bool HasMappingExtCapability;
+		public uint MinUploadUnix;
+		public ulong AiTagMask;
+		public bool FallbackCheckAiTag;
+		public bool HasGenreFilter;
+		public ulong GenreTagMask;
+		public List<string> FallbackGenreSlugs;
+		public bool EnableJapaneseTitleRescue;
+		public bool HasStyleFilter;
+		public ulong StyleTagMask;
+		public List<string> FallbackStyleSlugs;
+		public string SearchKeyword;
+	}
+
 	private static readonly Random Rng = new Random();
 
+	private static readonly PropertyInfo TagsProperty = typeof(SongDetails).GetProperty("tags", BindingFlags.Instance | BindingFlags.Public);
+
 	public static Task<SongDetails> InitTask;
+
+	public static event Action DataReadyChanged;
 
 	public static bool DataReady
 	{
@@ -45,9 +94,19 @@ internal static class SongDetailsImpl
 			{
 				Plugin.Log?.Warn("[BeatWanko] SongDetailsCache init failed: " + t.Exception?.GetBaseException().Message);
 			}
-			else
+			else if (!t.IsCanceled)
 			{
 				Plugin.Log?.Info("[BeatWanko] SongDetailsCache data is ready.");
+				MainThread.Post(delegate
+				{
+					try
+					{
+						DataReadyChanged?.Invoke();
+					}
+					catch
+					{
+					}
+				});
 			}
 		});
 	}
@@ -61,6 +120,11 @@ internal static class SongDetailsImpl
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static List<DrawCandidate> CollectCandidates(PluginConfig config, HashSet<string> excludeHashesUpper, ChallengeMode mode, int stepBand)
 	{
+		if (!mode.IsRanked())
+		{
+			FilterCriteria filter = config?.GetCustomFilter() ?? new FilterCriteria();
+			return CollectCandidates(filter, excludeHashesUpper);
+		}
 		List<DrawCandidate> list = new List<DrawCandidate>();
 		SongDetails songDetails = InitTask?.Result;
 		if (songDetails == null)
@@ -71,19 +135,7 @@ internal static class SongDetailsImpl
 		{
 			return list;
 		}
-		int minDiff = 0;
-		int maxDiff = 4;
-		int minLen = 0;
-		int maxLen = 0;
-		if (mode == ChallengeMode.Normal && config != null)
-		{
-			int d1 = Math.Max(0, Math.Min(4, config.MinDifficulty));
-			int d2 = Math.Max(0, Math.Min(4, config.MaxDifficulty));
-			minDiff = Math.Min(d1, d2);
-			maxDiff = Math.Max(d1, d2);
-			NormalizePositiveRange(config.MinLengthSeconds, config.MaxLengthSeconds, out minLen, out maxLen);
-		}
-		bool strictDifficulty = mode == ChallengeMode.Normal || mode == ChallengeMode.StepUp || mode == ChallengeMode.Endurance;
+		bool strictDifficulty = mode == ChallengeMode.StepUp || mode == ChallengeMode.Endurance;
 		List<MatchingDifficulty> matching = new List<MatchingDifficulty>();
 		foreach (Song song in songDetails.songs)
 		{
@@ -95,17 +147,10 @@ internal static class SongDetailsImpl
 					continue;
 				}
 				uint songDurationSeconds = song.songDurationSeconds;
-				if (mode == ChallengeMode.Normal && config != null)
-				{
-					if ((minLen > 0 && songDurationSeconds < (uint)minLen) || (maxLen > 0 && songDurationSeconds > (uint)maxLen))
-					{
-						continue;
-					}
-				}
 				matching.Clear();
 				foreach (SongDifficulty difficulty in song.difficulties)
 				{
-					if (DifficultyMatches(difficulty, songDurationSeconds, config, mode, stepBand, minDiff, maxDiff))
+					if (RankedDifficultyMatches(difficulty, songDurationSeconds, mode, stepBand))
 					{
 						string charName = CharacteristicSerializedName(difficulty.characteristic);
 						if (charName != null)
@@ -146,7 +191,629 @@ internal static class SongDetailsImpl
 		return list;
 	}
 
-	private static bool DifficultyMatches(SongDifficulty diff, uint durationSeconds, PluginConfig config, ChallengeMode mode, int stepBand, int minDiff, int maxDiff)
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static List<DrawCandidate> CollectCandidates(FilterCriteria filter, HashSet<string> excludeHashesUpper, HashSet<string> ownedHashesUpper = null)
+	{
+		List<DrawCandidate> list = new List<DrawCandidate>();
+		SongDetails songDetails = InitTask?.Result;
+		if (songDetails == null)
+		{
+			return list;
+		}
+		bool hasNoodle = SongCoreBridge.HasNoodleExtensions();
+		bool hasMe = SongCoreBridge.HasMappingExtensions();
+		CompiledFilter compiled = CompileFilter(songDetails, filter ?? new FilterCriteria(), ownedHashesUpper, hasNoodle, hasMe);
+		List<MatchingDifficulty> matching = new List<MatchingDifficulty>();
+		foreach (Song song in songDetails.songs)
+		{
+			try
+			{
+				string hashUpper = song.hash?.ToUpperInvariant();
+				if (string.IsNullOrEmpty(hashUpper) || (excludeHashesUpper != null && excludeHashesUpper.Contains(hashUpper)))
+				{
+					continue;
+				}
+				if (!SongMatchesFilter(in song, hashUpper, compiled))
+				{
+					continue;
+				}
+				uint songDurationSeconds = song.songDurationSeconds;
+				matching.Clear();
+				foreach (SongDifficulty difficulty in song.difficulties)
+				{
+					if (DifficultyMatchesFilter(in difficulty, in song, songDurationSeconds, compiled))
+					{
+						string charName = CharacteristicSerializedName(difficulty.characteristic);
+						if (charName != null)
+						{
+							float stars = (difficulty.stars > 0f) ? difficulty.stars : ((difficulty.starsBeatleader > 0f) ? difficulty.starsBeatleader : 0f);
+							matching.Add(new MatchingDifficulty
+							{
+								Rank = (int)difficulty.difficulty,
+								CharacteristicName = charName,
+								Stars = stars
+							});
+						}
+					}
+				}
+				if (matching.Count != 0)
+				{
+					MatchingDifficulty picked = matching[Rng.Next(matching.Count)];
+					string songAuthor = song.songAuthorName;
+					string displayName = (string.IsNullOrWhiteSpace(songAuthor) ? (song.songName ?? string.Empty) : (song.songName + " / " + songAuthor));
+					string mapperName = (!string.IsNullOrWhiteSpace(song.levelAuthorName) ? song.levelAuthorName.Trim() : (song.uploaderName ?? string.Empty).Trim());
+					list.Add(new DrawCandidate
+					{
+						HashUpper = hashUpper,
+						LevelId = "custom_level_" + hashUpper,
+						DisplayName = displayName,
+						MapperName = mapperName,
+						DifficultyRank = picked.Rank,
+						CharacteristicName = picked.CharacteristicName,
+						Stars = picked.Stars,
+						StepBand = 0,
+						StrictDifficulty = true
+					});
+				}
+			}
+			catch
+			{
+			}
+		}
+		return list;
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static int CountCandidates(FilterCriteria filter, HashSet<string> ownedHashesUpper = null)
+	{
+		SongDetails songDetails = InitTask?.Result;
+		if (songDetails == null)
+		{
+			return -1;
+		}
+		bool hasNoodle = SongCoreBridge.HasNoodleExtensions();
+		bool hasMe = SongCoreBridge.HasMappingExtensions();
+		CompiledFilter compiled = CompileFilter(songDetails, filter ?? new FilterCriteria(), ownedHashesUpper, hasNoodle, hasMe);
+		return CountCandidatesInternal(songDetails.songs, compiled);
+	}
+
+	internal static int CountCandidatesForSongs(IEnumerable<Song> songs, IReadOnlyDictionary<string, ulong> tagMap, FilterCriteria filter, HashSet<string> ownedHashesUpper, bool hasNoodle, bool hasMappingExt)
+	{
+		CompiledFilter compiled = CompileFilter(tagMap, filter ?? new FilterCriteria(), ownedHashesUpper, hasNoodle, hasMappingExt);
+		return CountCandidatesInternal(songs, compiled);
+	}
+
+	private static int CountCandidatesInternal(IEnumerable<Song> songs, CompiledFilter compiled)
+	{
+		if (songs == null)
+		{
+			return 0;
+		}
+		int count = 0;
+		bool needHashForOwnership = compiled.OwnershipFilter != OwnershipFilter.All;
+		foreach (Song song in songs)
+		{
+			try
+			{
+				string hashUpper = needHashForOwnership ? song.hash?.ToUpperInvariant() : null;
+				if (!SongMatchesFilter(in song, hashUpper, compiled))
+				{
+					continue;
+				}
+				uint songDurationSeconds = song.songDurationSeconds;
+				foreach (SongDifficulty difficulty in song.difficulties)
+				{
+					if (DifficultyMatchesFilter(in difficulty, in song, songDurationSeconds, compiled) && CharacteristicSerializedName(difficulty.characteristic) != null)
+					{
+						count++;
+						break;
+					}
+				}
+			}
+			catch
+			{
+			}
+		}
+		return count;
+	}
+
+	private static CompiledFilter CompileFilter(SongDetails songDetails, FilterCriteria filter, HashSet<string> ownedHashesUpper, bool hasNoodle, bool hasMe)
+	{
+		IReadOnlyDictionary<string, ulong> tagMap = null;
+		try
+		{
+			tagMap = TagsProperty?.GetValue(songDetails) as IReadOnlyDictionary<string, ulong>;
+		}
+		catch
+		{
+		}
+		return CompileFilter(tagMap, filter, ownedHashesUpper, hasNoodle, hasMe);
+	}
+
+	private static CompiledFilter CompileFilter(IReadOnlyDictionary<string, ulong> tagMap, FilterCriteria filter, HashSet<string> ownedHashesUpper, bool hasNoodle, bool hasMe)
+	{
+		int d1 = Math.Max(0, Math.Min(4, filter.MinDifficulty));
+		int d2 = Math.Max(0, Math.Min(4, filter.MaxDifficulty));
+		NormalizePositiveRange(filter.MinNps, filter.MaxNps, out float minNps, out float maxNps);
+		NormalizePositiveRange(filter.MinLengthSeconds, filter.MaxLengthSeconds, out int minLen, out int maxLen);
+		NormalizePositiveRange(filter.MinBpm, filter.MaxBpm, out float minBpm, out float maxBpm);
+		NormalizePositiveRange(filter.MinNjs, filter.MaxNjs, out float minNjs, out float maxNjs);
+		NormalizePositiveRange(filter.MinScoreSaberStars, filter.MaxScoreSaberStars, out float minSsStars, out float maxSsStars);
+		NormalizePositiveRange(filter.MinBeatLeaderStars, filter.MaxBeatLeaderStars, out float minBlStars, out float maxBlStars);
+		float rMin = Math.Max(0f, Math.Min(100f, filter.MinRatingPercent));
+		float rMax = Math.Max(0f, Math.Min(100f, filter.MaxRatingPercent));
+		NormalizePositiveRange(rMin, rMax, out float minRating, out float maxRating);
+
+		HashSet<string> effectiveOwned = ownedHashesUpper;
+		if (filter.OwnershipFilter != OwnershipFilter.All && effectiveOwned == null)
+		{
+			effectiveOwned = SongCoreBridge.GetOwnedLevelHashesUpper();
+		}
+
+		uint minUploadUnix = 0u;
+		if (filter.MinUploadYear > 0)
+		{
+			int clampedYear = Math.Max(1970, Math.Min(9999, filter.MinUploadYear));
+			long unix = new DateTimeOffset(clampedYear, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+			minUploadUnix = (uint)Math.Max(0L, unix);
+		}
+
+		ulong aiMask = 0UL;
+		bool fallbackAi = false;
+		if (filter.ExcludeAiMaps)
+		{
+			if (tagMap != null)
+			{
+				if (tagMap.TryGetValue("ai", out ulong aiBit))
+				{
+					aiMask |= aiBit;
+				}
+				if (tagMap.TryGetValue("automapper", out ulong autoBit))
+				{
+					aiMask |= autoBit;
+				}
+			}
+			else
+			{
+				fallbackAi = true;
+			}
+		}
+
+		ResolveTagMask(tagMap, filter.Genres, out ulong genreMask, out List<string> fallbackGenres);
+		ResolveTagMask(tagMap, filter.MapStyles, out ulong styleMask, out List<string> fallbackStyles);
+
+		return new CompiledFilter
+		{
+			MinDifficulty = Math.Min(d1, d2),
+			MaxDifficulty = Math.Max(d1, d2),
+			MinNps = minNps,
+			MaxNps = maxNps,
+			MinLengthSeconds = minLen,
+			MaxLengthSeconds = maxLen,
+			CharacteristicFilter = filter.CharacteristicFilter,
+			MinBpm = minBpm,
+			MaxBpm = maxBpm,
+			MinNjs = minNjs,
+			MaxNjs = maxNjs,
+			OwnershipFilter = filter.OwnershipFilter,
+			OwnedHashesUpper = effectiveOwned,
+			RankedFilter = filter.RankedFilter,
+			MinSsStars = minSsStars,
+			MaxSsStars = maxSsStars,
+			MinBlStars = minBlStars,
+			MaxBlStars = maxBlStars,
+			MinRatingPercent = minRating,
+			MaxRatingPercent = maxRating,
+			MinUpvotes = Math.Max(0, filter.MinUpvotes),
+			CuratedOnly = filter.CuratedOnly,
+			VerifiedMapperOnly = filter.VerifiedMapperOnly,
+			ExcludeAiMaps = filter.ExcludeAiMaps,
+			NoodleFilter = filter.NoodleModFilter,
+			MappingExtFilter = filter.MappingExtModFilter,
+			ChromaFilter = filter.ChromaModFilter,
+			HasNoodleCapability = hasNoodle,
+			HasMappingExtCapability = hasMe,
+			MinUploadUnix = minUploadUnix,
+			AiTagMask = aiMask,
+			FallbackCheckAiTag = fallbackAi,
+			HasGenreFilter = (filter.Genres != null && filter.Genres.Count > 0),
+			GenreTagMask = genreMask,
+			FallbackGenreSlugs = fallbackGenres,
+			EnableJapaneseTitleRescue = filter.EnableJapaneseTitleRescue,
+			HasStyleFilter = (filter.MapStyles != null && filter.MapStyles.Count > 0),
+			StyleTagMask = styleMask,
+			FallbackStyleSlugs = fallbackStyles,
+			SearchKeyword = (filter.SearchKeyword ?? string.Empty).Trim()
+		};
+	}
+
+	private static void ResolveTagMask(IReadOnlyDictionary<string, ulong> tagMap, List<string> slugs, out ulong mask, out List<string> fallbackSlugs)
+	{
+		mask = 0UL;
+		fallbackSlugs = null;
+		if (slugs == null || slugs.Count == 0)
+		{
+			return;
+		}
+		for (int i = 0; i < slugs.Count; i++)
+		{
+			string slug = slugs[i]?.Trim();
+			if (string.IsNullOrEmpty(slug))
+			{
+				continue;
+			}
+			if (tagMap != null && tagMap.TryGetValue(slug, out ulong bit))
+			{
+				mask |= bit;
+			}
+			else if (tagMap == null)
+			{
+				if (fallbackSlugs == null)
+				{
+					fallbackSlugs = new List<string>();
+				}
+				fallbackSlugs.Add(slug);
+			}
+		}
+	}
+
+	private static bool SongMatchesFilter(in Song song, string hashUpper, CompiledFilter f)
+	{
+		if (f.OwnershipFilter != OwnershipFilter.All)
+		{
+			if (string.IsNullOrEmpty(hashUpper))
+			{
+				return false;
+			}
+			bool owned = f.OwnedHashesUpper != null && f.OwnedHashesUpper.Contains(hashUpper);
+			if (f.OwnershipFilter == OwnershipFilter.OwnedOnly && !owned)
+			{
+				return false;
+			}
+			if (f.OwnershipFilter == OwnershipFilter.UnownedOnly && owned)
+			{
+				return false;
+			}
+		}
+
+		uint duration = song.songDurationSeconds;
+		if ((f.MinLengthSeconds > 0 && duration < (uint)f.MinLengthSeconds) || (f.MaxLengthSeconds > 0 && duration > (uint)f.MaxLengthSeconds))
+		{
+			return false;
+		}
+
+		if (f.MinBpm > 0f && song.bpm < f.MinBpm)
+		{
+			return false;
+		}
+		if (f.MaxBpm > 0f && song.bpm > f.MaxBpm)
+		{
+			return false;
+		}
+
+		if (f.MinRatingPercent > 0f || f.MaxRatingPercent > 0f)
+		{
+			float ratingPct = song.rating * 100f;
+			if (f.MinRatingPercent > 0f && ratingPct < f.MinRatingPercent)
+			{
+				return false;
+			}
+			if (f.MaxRatingPercent > 0f && ratingPct > f.MaxRatingPercent)
+			{
+				return false;
+			}
+		}
+
+		if (f.MinUpvotes > 0 && song.upvotes < (uint)f.MinUpvotes)
+		{
+			return false;
+		}
+
+		if (f.CuratedOnly && (song.uploadFlags & UploadFlags.Curated) == 0)
+		{
+			return false;
+		}
+		if (f.VerifiedMapperOnly && (song.uploadFlags & UploadFlags.VerifiedUploader) == 0)
+		{
+			return false;
+		}
+
+		if (f.ExcludeAiMaps)
+		{
+			if (f.AiTagMask != 0UL && (song.tags & f.AiTagMask) != 0UL)
+			{
+				return false;
+			}
+			if (f.FallbackCheckAiTag && (song.HasTag("ai") || song.HasTag("automapper")))
+			{
+				return false;
+			}
+		}
+
+		if (f.MinUploadUnix > 0u && song.uploadTimeUnix < f.MinUploadUnix)
+		{
+			return false;
+		}
+
+		switch (f.RankedFilter)
+		{
+		case RankedFilter.ScoreSaberRanked:
+			if ((song.rankedStates & RankedStates.ScoresaberRanked) == 0)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.BeatLeaderRanked:
+			if ((song.rankedStates & RankedStates.BeatleaderRanked) == 0)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.AnyRanked:
+			if ((song.rankedStates & (RankedStates.ScoresaberRanked | RankedStates.BeatleaderRanked)) == 0)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.UnrankedOnly:
+			if ((song.rankedStates & (RankedStates.ScoresaberRanked | RankedStates.BeatleaderRanked)) != 0)
+			{
+				return false;
+			}
+			break;
+		}
+
+		if ((f.MinSsStars > 0f || f.MaxSsStars > 0f) && (song.rankedStates & RankedStates.ScoresaberRanked) == 0)
+		{
+			return false;
+		}
+		if ((f.MinBlStars > 0f || f.MaxBlStars > 0f) && (song.rankedStates & RankedStates.BeatleaderRanked) == 0)
+		{
+			return false;
+		}
+
+		if (f.HasGenreFilter)
+		{
+			bool genreMatch = (f.GenreTagMask != 0UL && (song.tags & f.GenreTagMask) != 0UL);
+			if (!genreMatch && f.FallbackGenreSlugs != null)
+			{
+				for (int i = 0; i < f.FallbackGenreSlugs.Count; i++)
+				{
+					if (song.HasTag(f.FallbackGenreSlugs[i]))
+					{
+						genreMatch = true;
+						break;
+					}
+				}
+			}
+			if (!genreMatch && !(f.EnableJapaneseTitleRescue && ContainsJapaneseKana(song.songName, song.songAuthorName)))
+			{
+				return false;
+			}
+		}
+
+		if (f.HasStyleFilter)
+		{
+			bool styleMatch = (f.StyleTagMask != 0UL && (song.tags & f.StyleTagMask) != 0UL);
+			if (!styleMatch && f.FallbackStyleSlugs != null)
+			{
+				for (int i = 0; i < f.FallbackStyleSlugs.Count; i++)
+				{
+					if (song.HasTag(f.FallbackStyleSlugs[i]))
+					{
+						styleMatch = true;
+						break;
+					}
+				}
+			}
+			if (!styleMatch)
+			{
+				return false;
+			}
+		}
+
+		if (f.SearchKeyword.Length > 0)
+		{
+			string kw = f.SearchKeyword;
+			bool kwMatch = ContainsIgnoreCase(song.songName, kw)
+				|| ContainsIgnoreCase(song.songAuthorName, kw)
+				|| ContainsIgnoreCase(song.levelAuthorName, kw)
+				|| ContainsIgnoreCase(song.uploaderName, kw);
+			if (!kwMatch)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool DifficultyMatchesFilter(in SongDifficulty diff, in Song song, uint durationSeconds, CompiledFilter f)
+	{
+		if (diff.notes == 0)
+		{
+			return false;
+		}
+
+		if (!CharacteristicMatches(diff.characteristic, f.CharacteristicFilter))
+		{
+			return false;
+		}
+
+		int difficulty = (int)diff.difficulty;
+		if (difficulty < f.MinDifficulty || difficulty > f.MaxDifficulty)
+		{
+			return false;
+		}
+
+		bool hasNoodleMod = (diff.mods & MapMods.NoodleExtensions) != 0;
+		switch (f.NoodleFilter)
+		{
+		case ModRequirementFilter.AutoDetect:
+			if (!f.HasNoodleCapability && hasNoodleMod)
+			{
+				return false;
+			}
+			break;
+		case ModRequirementFilter.Exclude:
+			if (hasNoodleMod)
+			{
+				return false;
+			}
+			break;
+		case ModRequirementFilter.RequireOnly:
+			if (!hasNoodleMod)
+			{
+				return false;
+			}
+			break;
+		}
+
+		bool hasMeMod = (diff.mods & MapMods.MappingExtensions) != 0;
+		switch (f.MappingExtFilter)
+		{
+		case ModRequirementFilter.AutoDetect:
+			if (!f.HasMappingExtCapability && hasMeMod)
+			{
+				return false;
+			}
+			break;
+		case ModRequirementFilter.Exclude:
+			if (hasMeMod)
+			{
+				return false;
+			}
+			break;
+		case ModRequirementFilter.RequireOnly:
+			if (!hasMeMod)
+			{
+				return false;
+			}
+			break;
+		}
+
+		bool hasChromaMod = (diff.mods & MapMods.Chroma) != 0;
+		switch (f.ChromaFilter)
+		{
+		case ChromaFilter.Exclude:
+			if (hasChromaMod)
+			{
+				return false;
+			}
+			break;
+		case ChromaFilter.RequireOnly:
+			if (!hasChromaMod)
+			{
+				return false;
+			}
+			break;
+		}
+
+		if (f.MinNps > 0f || f.MaxNps > 0f)
+		{
+			if (durationSeconds == 0)
+			{
+				return false;
+			}
+			float nps = (float)diff.notes / (float)durationSeconds;
+			if (f.MinNps > 0f && nps < f.MinNps)
+			{
+				return false;
+			}
+			if (f.MaxNps > 0f && nps > f.MaxNps)
+			{
+				return false;
+			}
+		}
+
+		if (f.MinNjs > 0f && diff.njs < f.MinNjs)
+		{
+			return false;
+		}
+		if (f.MaxNjs > 0f && diff.njs > f.MaxNjs)
+		{
+			return false;
+		}
+
+		switch (f.RankedFilter)
+		{
+		case RankedFilter.ScoreSaberRanked:
+			if (diff.stars <= 0f)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.BeatLeaderRanked:
+			if (diff.starsBeatleader <= 0f)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.AnyRanked:
+			if (diff.stars <= 0f && diff.starsBeatleader <= 0f)
+			{
+				return false;
+			}
+			break;
+		case RankedFilter.UnrankedOnly:
+			if ((song.rankedStates & (RankedStates.ScoresaberRanked | RankedStates.BeatleaderRanked)) != 0)
+			{
+				return false;
+			}
+			break;
+		}
+
+		if (f.MinSsStars > 0f || f.MaxSsStars > 0f)
+		{
+			if ((song.rankedStates & RankedStates.ScoresaberRanked) == 0 || diff.stars <= 0f)
+			{
+				return false;
+			}
+			if (f.MinSsStars > 0f && diff.stars < f.MinSsStars)
+			{
+				return false;
+			}
+			if (f.MaxSsStars > 0f && diff.stars > f.MaxSsStars)
+			{
+				return false;
+			}
+		}
+
+		if (f.MinBlStars > 0f || f.MaxBlStars > 0f)
+		{
+			if ((song.rankedStates & RankedStates.BeatleaderRanked) == 0 || diff.starsBeatleader <= 0f)
+			{
+				return false;
+			}
+			if (f.MinBlStars > 0f && diff.starsBeatleader < f.MinBlStars)
+			{
+				return false;
+			}
+			if (f.MaxBlStars > 0f && diff.starsBeatleader > f.MaxBlStars)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool CharacteristicMatches(MapCharacteristic characteristic, CharacteristicFilter filter)
+	{
+		return filter switch
+		{
+			CharacteristicFilter.StandardOnly => characteristic == MapCharacteristic.Standard,
+			CharacteristicFilter.OneSaber => characteristic == MapCharacteristic.OneSaber,
+			CharacteristicFilter.NoArrows => characteristic == MapCharacteristic.NoArrows,
+			CharacteristicFilter.Degree90 => characteristic == MapCharacteristic.NinetyDegree,
+			CharacteristicFilter.Degree360 => characteristic == MapCharacteristic.ThreeSixtyDegree,
+			CharacteristicFilter.Lightshow => characteristic == MapCharacteristic.Lightshow,
+			CharacteristicFilter.Lawless => characteristic == MapCharacteristic.Lawless,
+			_ => true,
+		};
+	}
+
+	private static bool RankedDifficultyMatches(SongDifficulty diff, uint durationSeconds, ChallengeMode mode, int stepBand)
 	{
 		MapMods mapMods = MapMods.NoodleExtensions | MapMods.MappingExtensions;
 		if ((diff.mods & mapMods) != 0)
@@ -177,45 +844,43 @@ internal static class SongDetailsImpl
 			}
 			return ((float)diff.notes / (float)durationSeconds) <= ChallengeModeExtensions.EnduranceMaxNps;
 		default:
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Checks if songName or songAuthorName contains at least one Hiragana (U+3040..U+309F) or Katakana (U+30A0..U+30FF) character.
+	/// Kanji (U+4E00..U+9FFF) is intentionally excluded to prevent C-Pop false positives.
+	/// </summary>
+	internal static bool ContainsJapaneseKana(string songName, string songAuthorName)
+	{
+		return ContainsKana(songName) || ContainsKana(songAuthorName);
+	}
+
+	private static bool ContainsKana(string s)
+	{
+		if (string.IsNullOrEmpty(s))
 		{
-			int difficulty = (int)diff.difficulty;
-			if (difficulty < minDiff || difficulty > maxDiff)
-			{
-				return false;
-			}
-			if (config == null)
+			return false;
+		}
+		for (int i = 0; i < s.Length; i++)
+		{
+			char c = s[i];
+			if ((c >= '\u3040' && c <= '\u309F') || (c >= '\u30A0' && c <= '\u30FF'))
 			{
 				return true;
 			}
-			float nps = ((durationSeconds != 0) ? ((float)diff.notes / (float)durationSeconds) : 0f);
-			NormalizePositiveRange(config.MinNps, config.MaxNps, out float minNps, out float maxNps);
-			if (minNps > 0f && nps < minNps)
-			{
-				return false;
-			}
-			if (maxNps > 0f && nps > maxNps)
-			{
-				return false;
-			}
-			NormalizePositiveRange(config.MinStars, config.MaxStars, out float minStars, out float maxStars);
-			if (minStars > 0f || maxStars > 0f)
-			{
-				if ((diff.song.rankedStates & RankedStates.ScoresaberRanked) == 0 || diff.stars <= 0f)
-				{
-					return false;
-				}
-				if (minStars > 0f && diff.stars < minStars)
-				{
-					return false;
-				}
-				if (maxStars > 0f && diff.stars > maxStars)
-				{
-					return false;
-				}
-			}
-			return true;
 		}
+		return false;
+	}
+
+	private static bool ContainsIgnoreCase(string source, string value)
+	{
+		if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(value))
+		{
+			return false;
 		}
+		return source.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
 	}
 
 	private static void NormalizePositiveRange(float a, float b, out float min, out float max)

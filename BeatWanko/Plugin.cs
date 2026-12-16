@@ -38,6 +38,14 @@ public class Plugin
 			Log?.Error("[BeatWanko] Failed to load config, using defaults: " + ex.Message);
 			PluginConfig.Instance = new PluginConfig();
 		}
+		try
+		{
+			PluginConfig.Instance.EnsureMigrated();
+		}
+		catch (Exception ex)
+		{
+			Log?.Warn("[BeatWanko] Config migration check failed: " + ex.Message);
+		}
 	}
 
 	[OnEnable]

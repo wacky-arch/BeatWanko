@@ -39,6 +39,10 @@ internal static class Session
 
 	private static ChallengeMode _pendingMenuStartMode = ChallengeMode.Normal;
 
+	private static FilterCriteria _pendingMenuStartFilter;
+
+	private static string _pendingMenuStartPresetName;
+
 	private static DrawCandidate _currentDraw;
 
 	private static DateTimeOffset _sessionStartedAt;
@@ -125,6 +129,10 @@ internal static class Session
 
 	internal static ChallengeMode ActiveMode { get; private set; } = ChallengeMode.Normal;
 
+	internal static FilterCriteria ActiveFilter { get; private set; }
+
+	internal static string ActivePresetName { get; private set; }
+
 	internal static bool IsPauseBlocked => State == SessionState.Playing && ActiveMode.IsPauseDisabled();
 
 	internal static LevelLaunchContext Current { get; private set; }
@@ -160,6 +168,10 @@ internal static class Session
 				_recordPersisted = false;
 				_persistedSessionDate = null;
 				ActiveMode = (ExpectingMenuStartLaunch ? _pendingMenuStartMode : ChallengeMode.Normal);
+				ActiveFilter = (ExpectingMenuStartLaunch && _pendingMenuStartFilter != null)
+					? _pendingMenuStartFilter.Clone()
+					: (ActiveMode.IsRanked() ? null : PluginConfig.Instance?.GetCustomFilter()?.Clone());
+				ActivePresetName = (ExpectingMenuStartLaunch && ActiveMode == ChallengeMode.Preset) ? _pendingMenuStartPresetName : null;
 				_downloadedAnySongInSession = ExpectingMenuStartLaunch && _pendingMenuStartDownloaded;
 				_favoritesChangedInSession = false;
 				_sessionStartedAt = DateTimeOffset.Now;
@@ -334,14 +346,19 @@ internal static class Session
 
 	public static void StartChallengeFromMenu()
 	{
-		StartChallengeFromMenu(ChallengeMode.Normal);
+		StartChallengeFromMenu(ChallengeMode.Normal, null, null);
 	}
 
 	public static void StartChallengeFromMenu(ChallengeMode mode)
 	{
+		StartChallengeFromMenu(mode, null, null);
+	}
+
+	public static void StartChallengeFromMenu(ChallengeMode mode, FilterCriteria filter, string presetName)
+	{
 		try
 		{
-			Plugin.Log?.Info($"[BeatWanko] START pressed on the settings page (mode={mode}).");
+			Plugin.Log?.Info($"[BeatWanko] START pressed on the settings page (mode={mode}, preset='{presetName ?? string.Empty}').");
 			PlayerIdentity.CaptureOnMainThread();
 			PlayerIdentity.KickResolve();
 			if (Plugin.Runner == null)
@@ -362,16 +379,20 @@ internal static class Session
 			{
 				Plugin.Log?.Warn("[BeatWanko] START ignored: bowl #1 is already being prepared.");
 			}
-			else if (mode.IsRanked() && !SongDetailsBridge.DataReady)
+			else if ((mode.IsRanked() || mode == ChallengeMode.Preset) && !SongDetailsBridge.DataReady)
 			{
-				Plugin.Log?.Warn("[BeatWanko] START deferred: SongDetailsCache is not ready yet for ranked mode.");
+				Plugin.Log?.Warn("[BeatWanko] START deferred: SongDetailsCache is not ready yet.");
 				WankoUI.SetStartStatusText("SongDetailsCache を読み込み中です…数秒後にもう一度押してください");
 			}
 			else
 			{
+				FilterCriteria startFilter = mode.IsRanked() ? null : ((filter ?? PluginConfig.Instance.GetCustomFilter())?.Clone() ?? new FilterCriteria());
+				string startPresetName = (mode == ChallengeMode.Preset) ? (string.IsNullOrWhiteSpace(presetName) ? "プリセット" : presetName.Trim()) : null;
 				_pendingMenuStartMode = mode;
+				_pendingMenuStartFilter = startFilter;
+				_pendingMenuStartPresetName = startPresetName;
 				_menuStartCts = new CancellationTokenSource();
-				Plugin.Runner.Run(MenuStartRoutine(_menuStartCts, mode));
+				Plugin.Runner.Run(MenuStartRoutine(_menuStartCts, mode, startFilter, startPresetName));
 			}
 		}
 		catch (Exception arg)
@@ -380,12 +401,12 @@ internal static class Session
 		}
 	}
 
-	private static DrawCandidate TryDrawFirstBowl(ChallengeMode mode, HashSet<string> triedHashes)
+	private static DrawCandidate TryDrawFirstBowl(ChallengeMode mode, HashSet<string> triedHashes, FilterCriteria filter)
 	{
 		try
 		{
 			int stepBand = ((mode == ChallengeMode.StepUp) ? 1 : 0);
-			return SongSource.Draw(mode, triedHashes, stepBand);
+			return SongSource.Draw(mode, triedHashes, stepBand, filter);
 		}
 		catch (Exception arg)
 		{
@@ -394,13 +415,13 @@ internal static class Session
 		}
 	}
 
-	private static IEnumerator MenuStartRoutine(CancellationTokenSource cts, ChallengeMode mode)
+	private static IEnumerator MenuStartRoutine(CancellationTokenSource cts, ChallengeMode mode, FilterCriteria filter, string presetName)
 	{
 		HashSet<string> firstBowlTried = new HashSet<string>();
 		try
 		{
 			CancellationToken token = cts.Token;
-			string modePrefix = $"[{mode.ShortBadge()}] ";
+			string modePrefix = $"[{mode.ShortBadge(presetName)}] ";
 			DrawCandidate draw = null;
 			BeatmapLevel level = null;
 			BeatmapKey key = default(BeatmapKey);
@@ -417,7 +438,7 @@ internal static class Session
 				{
 					WankoUI.SetStartStatusText(modePrefix + (attempt == 1 ? "抽選中…" : $"再抽選中… ({attempt}/{MaxFirstBowlAttempts})"));
 				});
-				draw = TryDrawFirstBowl(mode, firstBowlTried);
+				draw = TryDrawFirstBowl(mode, firstBowlTried, filter);
 				if (token.IsCancellationRequested)
 				{
 					Plugin.Log?.Info("[BeatWanko] Menu START preparation was cancelled.");
@@ -645,6 +666,8 @@ internal static class Session
 			});
 			_currentDraw = draw;
 			_pendingMenuStartMode = mode;
+			_pendingMenuStartFilter = filter;
+			_pendingMenuStartPresetName = presetName;
 			_pendingMenuStartDownloaded = downloadedBowl1;
 			ExpectingChainedLaunch = false;
 			FinishMenuStart(cts);
@@ -659,6 +682,8 @@ internal static class Session
 			{
 				ExpectingMenuStartLaunch = false;
 				_pendingMenuStartMode = ChallengeMode.Normal;
+				_pendingMenuStartFilter = null;
+				_pendingMenuStartPresetName = null;
 				_pendingMenuStartDownloaded = false;
 			}
 			if (!launched)
@@ -709,6 +734,8 @@ internal static class Session
 		}
 		_menuStartCts = null;
 		_pendingMenuStartMode = ChallengeMode.Normal;
+		_pendingMenuStartFilter = null;
+		_pendingMenuStartPresetName = null;
 		_pendingMenuStartDownloaded = false;
 		try
 		{
@@ -941,7 +968,11 @@ internal static class Session
 			Current = null;
 			_currentDraw = null;
 			ActiveMode = ChallengeMode.Normal;
+			ActiveFilter = null;
+			ActivePresetName = null;
 			_pendingMenuStartMode = ChallengeMode.Normal;
+			_pendingMenuStartFilter = null;
+			_pendingMenuStartPresetName = null;
 			_pendingFirstBowlFadeGuard = false;
 			_pendingMenuStartDownloaded = false;
 			_downloadedAnySongInSession = false;
@@ -1093,7 +1124,7 @@ internal static class Session
 		}
 	}
 
-	private static string FormatPanelTitle(ChallengeMode mode, int nextStep)
+	private static string FormatPanelTitle(ChallengeMode mode, int nextStep, string presetName)
 	{
 		return mode switch
 		{
@@ -1102,7 +1133,8 @@ internal static class Session
 				? $"⭐️ SSステップアップ ★0〜1台 (1/{ChallengeModeExtensions.StepUpMaxStep})"
 				: $"⭐️ SSステップアップ ★{nextStep}台 ({nextStep}/{ChallengeModeExtensions.StepUpMaxStep})",
 			ChallengeMode.Endurance => "💪 耐久ランキング（NPS≦8 / ポーズ禁止）",
-			_ => "🍜 わんこそばチャレンジ",
+			ChallengeMode.Preset => string.IsNullOrWhiteSpace(presetName) ? "🍜 プリセットチャレンジ" : ("🍜 " + presetName),
+			_ => "🍜 カスタムチャレンジ",
 		};
 	}
 
@@ -1123,7 +1155,7 @@ internal static class Session
 			DrawCandidate draw = null;
 			try
 			{
-				draw = SongSource.Draw(ActiveMode, PlayedHashes, nextStep);
+				draw = SongSource.Draw(ActiveMode, PlayedHashes, nextStep, ActiveFilter);
 			}
 			catch (Exception arg)
 			{
@@ -1138,7 +1170,7 @@ internal static class Session
 			{
 				PlayedHashes.Add(draw.HashUpper);
 			}
-			string modeTitle = FormatPanelTitle(ActiveMode, nextStep);
+			string modeTitle = FormatPanelTitle(ActiveMode, nextStep, ActivePresetName);
 			string stepLabel = ((ActiveMode == ChallengeMode.StepUp) ? ((nextStep == 1) ? "[★0〜1台] " : $"[★{nextStep}台] ") : string.Empty);
 			int clearedCups = Entries.Count((HistoryEntry e) => e != null && e.Cleared);
 			string cupsLine = ((ActiveMode == ChallengeMode.Unconditional || ActiveMode == ChallengeMode.Endurance) ? $"🍜 現在 {clearedCups}杯 完食！" : string.Empty);
@@ -1763,6 +1795,7 @@ internal static class Session
 		return new SessionSummary
 		{
 			Mode = ActiveMode,
+			PresetName = ActivePresetName,
 			Cups = Entries.Count((HistoryEntry e) => e != null && e.Cleared),
 			TotalScore = Entries.Where((HistoryEntry e) => e != null).Sum((HistoryEntry e) => (long)Math.Max(0, e.MultipliedScore)),
 			TotalPlaySeconds = Entries.Sum((HistoryEntry e) => e.DurationSeconds),
@@ -1794,6 +1827,7 @@ internal static class Session
 		{
 			Date = (date ?? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")),
 			Mode = ActiveMode.ToApiMode(),
+			PresetName = ActivePresetName,
 			EndReason = endReason.ToString().ToLowerInvariant(),
 			Cups = sessionSummary.Cups,
 			TotalScore = sessionSummary.TotalScore,

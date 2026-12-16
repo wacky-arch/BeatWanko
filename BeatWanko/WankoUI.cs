@@ -94,7 +94,7 @@ internal static class WankoUI
 					mainFlowCoordinator.DismissFlowCoordinator(childFlowCoordinator, ViewController.AnimationDirection.Horizontal, null, immediately: true);
 				}
 				mainFlowCoordinator.PresentFlowCoordinator(_mainFlowCoordinator);
-				SettingsHost.Instance?.RefreshPostDownloadWaitInfo(forceRefresh: true);
+				SettingsHost.Instance?.OnViewActivated();
 			}
 		}
 		catch (Exception arg)
@@ -462,11 +462,7 @@ internal static class WankoUI
 			{
 				string normalized = text ?? string.Empty;
 				SettingsHost.Instance.StartStatusText.text = normalized;
-				if (SettingsHost.Instance.StartStatusRow != null)
-				{
-					SettingsHost.Instance.StartStatusRow.SetActive(!string.IsNullOrEmpty(normalized));
-				}
-				SettingsHost.Instance.RefreshScrollLayout();
+				SettingsHost.Instance.RefreshStatusVisibility();
 			}
 		}
 		catch

@@ -35,9 +35,9 @@ internal sealed class SummaryHost
 	}
 
 	private const string RowTemplateBsml =
-		"<horizontal id=\"row-root\" pref-width=\"96\" min-height=\"5.4\" pref-height=\"5.4\" spacing=\"1.5\" child-control-height=\"true\" child-expand-height=\"false\" child-control-width=\"true\" child-expand-width=\"false\" child-align=\"MiddleLeft\">" +
-		"<text id=\"row-label\" text=\"\" font-size=\"3.1\" align=\"MidlineLeft\" overflow-mode=\"Ellipsis\" word-wrapping=\"false\" />" +
-		"<button id=\"row-fav\" text=\"♡\" on-click=\"toggle-fav\" font-size=\"3.0\" min-width=\"7.5\" pref-width=\"7.5\" min-height=\"4.8\" pref-height=\"4.8\" pad=\"0\" />" +
+		"<horizontal id=\"row-root\" pref-width=\"96\" min-height=\"5.8\" pref-height=\"5.8\" spacing=\"1.5\" child-control-height=\"true\" child-expand-height=\"false\" child-control-width=\"true\" child-expand-width=\"false\" child-align=\"MiddleLeft\">" +
+		"<text id=\"row-label\" text=\"\" font-size=\"3.5\" align=\"MidlineLeft\" overflow-mode=\"Ellipsis\" word-wrapping=\"false\" />" +
+		"<button id=\"row-fav\" text=\"♡\" on-click=\"toggle-fav\" font-size=\"3.4\" min-width=\"7.5\" pref-width=\"7.5\" min-height=\"5.2\" pref-height=\"5.2\" pad=\"0\" />" +
 		"</horizontal>";
 
 	private const string HeartIconObjectName = "BeatWankoHeartIcon";
@@ -89,7 +89,7 @@ internal sealed class SummaryHost
 	{
 		try
 		{
-			EnsureTextLayoutElement(HeaderText, 110f, 4.5f);
+			EnsureTextLayoutElement(HeaderText, 110f, 4.8f);
 			if (HeaderText != null)
 			{
 				HeaderText.overflowMode = TextOverflowModes.Overflow;
@@ -100,26 +100,26 @@ internal sealed class SummaryHost
 				TitleText.enableWordWrapping = false;
 				TitleText.overflowMode = TextOverflowModes.Overflow;
 				TitleText.enableAutoSizing = true;
-				TitleText.fontSizeMin = 2.8f;
-				TitleText.fontSizeMax = 4.2f;
+				TitleText.fontSizeMin = 3.1f;
+				TitleText.fontSizeMax = 4.5f;
 			}
-			EnsureTextLayoutElement(StatsText, 110f, 10.5f);
+			EnsureTextLayoutElement(StatsText, 110f, 10.2f);
 			if (StatsText != null)
 			{
 				StatsText.enableWordWrapping = false;
 				StatsText.overflowMode = TextOverflowModes.Overflow;
 				StatsText.enableAutoSizing = true;
-				StatsText.fontSizeMin = 2.1f;
-				StatsText.fontSizeMax = 2.9f;
+				StatsText.fontSizeMin = 2.4f;
+				StatsText.fontSizeMax = 3.3f;
 			}
-			EnsureTextLayoutElement(NoteText, 110f, 5.2f);
+			EnsureTextLayoutElement(NoteText, 110f, 5.4f);
 			if (NoteText != null)
 			{
 				NoteText.enableWordWrapping = false;
 				NoteText.overflowMode = TextOverflowModes.Overflow;
 				NoteText.enableAutoSizing = true;
-				NoteText.fontSizeMin = 2.0f;
-				NoteText.fontSizeMax = 2.9f;
+				NoteText.fontSizeMin = 2.3f;
+				NoteText.fontSizeMax = 3.3f;
 			}
 			if (HistoryContainer != null)
 			{
@@ -171,7 +171,8 @@ internal sealed class SummaryHost
 				}
 				else
 				{
-					TitleText.text = ((summary.Cups > 0) ? $"🍜 合計 {summary.Cups}杯 完食！" : "🍜 合計 0杯（完食なし）");
+					string badge = summary.Mode.ShortBadge(summary.PresetName);
+					TitleText.text = ((summary.Cups > 0) ? $"🍜 [{badge}] 合計 {summary.Cups}杯 完食！" : $"🍜 [{badge}] 合計 0杯（完食なし）");
 				}
 			}
 			if (StatsText != null)
@@ -324,8 +325,8 @@ internal sealed class SummaryHost
 				LayoutElement rootLe = row.Root.GetComponent<LayoutElement>() ?? row.Root.gameObject.AddComponent<LayoutElement>();
 				rootLe.minWidth = 96f;
 				rootLe.preferredWidth = 96f;
-				rootLe.minHeight = 5.4f;
-				rootLe.preferredHeight = 5.4f;
+				rootLe.minHeight = 5.8f;
+				rootLe.preferredHeight = 5.8f;
 				rootLe.flexibleWidth = 0f;
 				rootLe.flexibleHeight = 0f;
 			}
@@ -337,8 +338,8 @@ internal sealed class SummaryHost
 				LayoutElement labelLe = row.Label.GetComponent<LayoutElement>() ?? row.Label.gameObject.AddComponent<LayoutElement>();
 				labelLe.minWidth = 86f;
 				labelLe.preferredWidth = 86f;
-				labelLe.minHeight = 5.0f;
-				labelLe.preferredHeight = 5.0f;
+				labelLe.minHeight = 5.2f;
+				labelLe.preferredHeight = 5.2f;
 				labelLe.flexibleWidth = 1f;
 				labelLe.flexibleHeight = 0f;
 			}
@@ -361,8 +362,8 @@ internal sealed class SummaryHost
 				LayoutElement btnLe = row.FavButton.GetComponent<LayoutElement>() ?? row.FavButton.gameObject.AddComponent<LayoutElement>();
 				btnLe.minWidth = 7.5f;
 				btnLe.preferredWidth = 7.5f;
-				btnLe.minHeight = 4.8f;
-				btnLe.preferredHeight = 4.8f;
+				btnLe.minHeight = 5.2f;
+				btnLe.preferredHeight = 5.2f;
 				btnLe.flexibleWidth = 0f;
 				btnLe.flexibleHeight = 0f;
 			}
