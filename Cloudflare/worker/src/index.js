@@ -25,6 +25,24 @@ const BL_CATALOG_REFRESH_COOLDOWN_MS = 30 * 1000;
 let _memBlCatalog = null;
 let _lastRefreshAttemptMs = 0;
 
+// Replay link resolution configuration
+const REPLAY_WINDOW_BEFORE_MS = 2 * 60 * 1000;
+const REPLAY_WINDOW_AFTER_MS = 5 * 60 * 1000;
+const REPLAY_SS_MAX_PAGES = 5;
+const REPLAY_BL_MAX_PAGES = 2;
+const REPLAY_FETCH_TIMEOUT_MS = 5000;
+const REPLAY_MAX_ATTEMPTS = 4;
+const REPLAY_RETRY_BACKOFF_MS = [0, 60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000];
+const REPLAY_OLD_RUN_THRESHOLD_MS = 60 * 60 * 1000;
+const REPLAY_RECHECK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const REPLAY_RECHECK_BUDGET = 12;
+const REPLAY_LOCK_KV_PREFIX = 'replay_lock:v1:';
+const REPLAY_LOCK_TTL_SECONDS = 60;
+const STEAM_ID64_REGEX = /^7656119\d{10}$/;
+const NUMERIC_ID_REGEX = /^\d+$/;
+
+const _inflightReplayResolves = new Map();
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
@@ -1286,6 +1304,10 @@ async function handleSubmitRun(request, env, ctx) {
   );
   await env.DB.batch(songBatch);
 
+  if (isSteamId64(run.playerId) && ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(resolveRunReplays(env, runId, { source: 'submit' }).catch(() => null));
+  }
+
   const rankInfo = await getPlayerModeRank(env, run.mode, run.playerId);
   return jsonResponse({
     ok: true,
@@ -1450,6 +1472,597 @@ async function handleGetLeaderboard(url, env) {
   });
 }
 
+function isSteamId64(playerId) {
+  return STEAM_ID64_REGEX.test(String(playerId || '').trim());
+}
+
+function buildSsReplayUrl(scoreId) {
+  const s = String(scoreId ?? '').trim();
+  return NUMERIC_ID_REGEX.test(s) ? `https://watch.scoresaber.com/?scoreId=${s}` : null;
+}
+
+function buildBlReplayUrl(scoreId) {
+  const s = String(scoreId ?? '').trim();
+  return NUMERIC_ID_REGEX.test(s) ? `https://replay.beatleader.com/?scoreId=${s}` : null;
+}
+
+function mapSsDifficulty(diffObj) {
+  const num = Number(diffObj?.difficulty);
+  if (num === 1) return 'Easy';
+  if (num === 3) return 'Normal';
+  if (num === 5) return 'Hard';
+  if (num === 7) return 'Expert';
+  if (num === 9) return 'ExpertPlus';
+  const raw = String(diffObj?.rawDifficulty || '');
+  const m = raw.match(/^_?(Easy|Normal|Hard|ExpertPlus|Expert\+?|Expert)(?:_|$)/i);
+  if (m) return normalizeDiffName(m[1]);
+  return normalizeDiffName(diffObj?.difficultyName || raw);
+}
+
+function mapSsCharacteristic(gameMode) {
+  const s = String(gameMode || '').trim();
+  const stripped = s.replace(/^Solo/i, '');
+  return normalizeCharacteristic(stripped || 'Standard');
+}
+
+function computeRunReplayWindow(run) {
+  const playedAtMs = parseIsoMs(run?.played_at);
+  const createdAtMs = parseIsoMs(run?.created_at);
+  const totalPlaySec = Math.max(0, Number(run?.total_play_seconds) || 0);
+  const baseMs = playedAtMs !== null ? playedAtMs : createdAtMs !== null ? createdAtMs - totalPlaySec * 1000 : Date.now();
+  const durationEndMs = baseMs + totalPlaySec * 1000;
+  const runEndMs =
+    createdAtMs !== null && createdAtMs >= baseMs && createdAtMs - baseMs <= 24 * 60 * 60 * 1000
+      ? Math.max(durationEndMs, createdAtMs)
+      : durationEndMs;
+  return {
+    windowStartMs: baseMs - REPLAY_WINDOW_BEFORE_MS,
+    windowEndMs: runEndMs + REPLAY_WINDOW_AFTER_MS,
+    runEndMs,
+  };
+}
+
+function makeReplayMatchKey(hash, difficulty, characteristic, score) {
+  return `${String(hash || '').trim().toUpperCase()}|${normalizeDiffName(difficulty)}|${normalizeCharacteristic(characteristic)}|${Math.floor(Number(score) || 0)}`;
+}
+
+function formatSongWithReplays(row) {
+  const ssScoreId = row?.ss_score_id !== null && row?.ss_score_id !== undefined && String(row.ss_score_id).trim() !== ''
+    ? String(row.ss_score_id).trim()
+    : null;
+  const blScoreId = row?.bl_score_id !== null && row?.bl_score_id !== undefined && String(row.bl_score_id).trim() !== ''
+    ? String(row.bl_score_id).trim()
+    : null;
+  return {
+    song_order: row.song_order,
+    song_hash: row.song_hash,
+    song_name: row.song_name,
+    difficulty: row.difficulty,
+    characteristic: row.characteristic,
+    score: row.score,
+    accuracy_percent: row.accuracy_percent,
+    cleared: row.cleared,
+    stars: row.stars,
+    step_band: row.step_band,
+    ss_score_id: ssScoreId,
+    bl_score_id: blScoreId,
+    ss_replay_url: buildSsReplayUrl(ssScoreId),
+    bl_replay_url: buildBlReplayUrl(blScoreId),
+    ss_replay_state: row.ss_replay_state || 'pending',
+    bl_replay_state: row.bl_replay_state || 'pending',
+    replay_checked_at: row.replay_checked_at || null,
+    replay_resolved_at: row.replay_resolved_at || null,
+    replay_attempts: Number(row.replay_attempts) || 0,
+  };
+}
+
+function computeSongNeedsAction(song, nowMs = Date.now()) {
+  const attempts = Number(song?.replay_attempts) || 0;
+  const checkedMs = parseIsoMs(song?.replay_checked_at);
+  const backoff = REPLAY_RETRY_BACKOFF_MS[Math.min(attempts, REPLAY_RETRY_BACKOFF_MS.length - 1)] || 0;
+  const cooldownPassed = attempts === 0 || checkedMs === null || nowMs - checkedMs >= backoff;
+
+  const ssState = String(song?.ss_replay_state || 'pending');
+  const blState = String(song?.bl_replay_state || 'pending');
+  const isCleared = Number(song?.cleared) === 1;
+
+  const ssPendingDue = ssState === 'pending' && attempts < REPLAY_MAX_ATTEMPTS && cooldownPassed;
+  const blPendingDue = blState === 'pending' && isCleared && attempts < REPLAY_MAX_ATTEMPTS && cooldownPassed;
+
+  const ssRecheckDue =
+    ssState === 'found' &&
+    Boolean(song?.ss_score_id) &&
+    checkedMs !== null &&
+    nowMs - checkedMs >= REPLAY_RECHECK_TTL_MS;
+  const blRecheckDue =
+    blState === 'found' &&
+    Boolean(song?.bl_score_id) &&
+    checkedMs !== null &&
+    nowMs - checkedMs >= REPLAY_RECHECK_TTL_MS;
+
+  return { ssPendingDue, blPendingDue, ssRecheckDue, blRecheckDue };
+}
+
+function runNeedsReplayResolution(run, songs, nowMs = Date.now()) {
+  if (!run || !isSteamId64(run.player_id) || !Array.isArray(songs) || songs.length === 0) {
+    return false;
+  }
+  for (const song of songs) {
+    const a = computeSongNeedsAction(song, nowMs);
+    if (a.ssPendingDue || a.blPendingDue || a.ssRecheckDue || a.blRecheckDue) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function fetchReplayApiJson(url, timeoutMs = REPLAY_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': `BeatWanko-Leaderboard/${API_VERSION} (+https://github.com/wacky-arch/BeatWanko)`,
+        Accept: 'application/json',
+      },
+    });
+    if (res.status === 404) {
+      return { ok: false, status: 404, notFound: true, rateLimited: false, data: null };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, notFound: false, rateLimited: true, error: 'HTTP 429', data: null };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, notFound: false, rateLimited: false, error: `HTTP ${res.status}`, data: null };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, notFound: false, rateLimited: false, data };
+  } catch (err) {
+    return { ok: false, status: 0, notFound: false, rateLimited: false, error: err?.message || 'fetch failed', data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchScoreSaberWindowScores(playerId, windowStartMs, windowEndMs) {
+  const matches = [];
+  let apiCalls = 0;
+  let reachedBeforeWindow = false;
+  let error = false;
+  let rateLimited = false;
+
+  for (let page = 1; page <= REPLAY_SS_MAX_PAGES; page++) {
+    const url = `https://scoresaber.com/api/v2/players/${encodeURIComponent(playerId)}/scores?personalBest=all&sort=recent&limit=100&page=${page}`;
+    apiCalls++;
+    const res = await fetchReplayApiJson(url);
+    if (!res.ok) {
+      if (res.notFound) {
+        reachedBeforeWindow = true;
+        break;
+      }
+      error = true;
+      rateLimited = Boolean(res.rateLimited);
+      break;
+    }
+
+    const items = Array.isArray(res.data?.data) ? res.data.data : [];
+    const totalPages = Number(res.data?.metadata?.totalPages) || 0;
+    if (items.length === 0) {
+      reachedBeforeWindow = true;
+      break;
+    }
+
+    for (const item of items) {
+      const scoreObj = item?.score;
+      const lbObj = item?.leaderboard;
+      if (!scoreObj || !lbObj) continue;
+      const timeMs = parseIsoMs(scoreObj.createdAt);
+      if (timeMs === null) continue;
+      if (timeMs < windowStartMs) {
+        reachedBeforeWindow = true;
+        continue;
+      }
+      if (timeMs > windowEndMs) continue;
+
+      const hash = String(lbObj.map?.hash || '').trim().toUpperCase();
+      const scoreId = scoreObj.id !== undefined && scoreObj.id !== null ? String(scoreObj.id).trim() : '';
+      const rawScore = Number(scoreObj.unmodifiedScore);
+      if (!/^[0-9A-F]{40}$/.test(hash) || !NUMERIC_ID_REGEX.test(scoreId) || !Number.isFinite(rawScore)) {
+        continue;
+      }
+      matches.push({
+        hash,
+        difficulty: mapSsDifficulty(lbObj.difficulty),
+        characteristic: mapSsCharacteristic(lbObj.difficulty?.gameMode),
+        baseScore: Math.floor(rawScore),
+        scoreId,
+        hasReplay: Boolean(scoreObj.hasReplay),
+        playOutcome: String(scoreObj.playOutcome || '').trim().toUpperCase(),
+        timeMs,
+      });
+    }
+
+    if (reachedBeforeWindow || items.length < 100 || (totalPages > 0 && page >= totalPages)) {
+      if (items.length < 100 || (totalPages > 0 && page >= totalPages)) {
+        reachedBeforeWindow = true;
+      }
+      break;
+    }
+  }
+
+  return { apiCalls, error, rateLimited, reachedBeforeWindow, matches };
+}
+
+async function fetchBeatLeaderWindowScores(playerId, windowStartMs, windowEndMs) {
+  const matches = [];
+  let apiCalls = 0;
+  let error = false;
+  let rateLimited = false;
+
+  const timeFrom = Math.floor(windowStartMs / 1000);
+  const timeTo = Math.ceil(windowEndMs / 1000);
+
+  for (let page = 1; page <= REPLAY_BL_MAX_PAGES; page++) {
+    const url = `https://api.beatleader.com/player/${encodeURIComponent(playerId)}/scores?count=100&page=${page}&sortBy=date&order=desc&time_from=${timeFrom}&time_to=${timeTo}`;
+    apiCalls++;
+    const res = await fetchReplayApiJson(url);
+    if (!res.ok) {
+      if (res.notFound) {
+        break;
+      }
+      error = true;
+      rateLimited = Boolean(res.rateLimited);
+      break;
+    }
+
+    const items = Array.isArray(res.data?.data) ? res.data.data : [];
+    const total = Number(res.data?.metadata?.total) || 0;
+    if (items.length === 0) break;
+
+    for (const item of items) {
+      const rawTs = Number(item?.timeset);
+      const rawTp = Number(item?.timepost);
+      const unixSec = Number.isFinite(rawTs) && rawTs > 0 ? rawTs : (Number.isFinite(rawTp) && rawTp > 0 ? rawTp : 0);
+      if (unixSec <= 0) continue;
+      const timeMs = unixSec * 1000;
+      if (timeMs < windowStartMs || timeMs > windowEndMs) continue;
+
+      const hash = String(item?.leaderboard?.song?.hash || '').trim().toUpperCase();
+      const scoreId = item?.id !== undefined && item?.id !== null ? String(item.id).trim() : '';
+      const rawScore = Number(item?.baseScore);
+      if (!/^[0-9A-F]{40}$/.test(hash) || !NUMERIC_ID_REGEX.test(scoreId) || !Number.isFinite(rawScore)) {
+        continue;
+      }
+      const replayStr = typeof item?.replay === 'string' ? item.replay.trim() : '';
+      matches.push({
+        hash,
+        difficulty: normalizeDiffName(item?.leaderboard?.difficulty?.difficultyName),
+        characteristic: normalizeCharacteristic(item?.leaderboard?.difficulty?.modeName),
+        baseScore: Math.floor(rawScore),
+        scoreId,
+        hasReplay: replayStr.length > 0,
+        timeMs,
+      });
+    }
+
+    if (items.length < 100 || (total > 0 && page * 100 >= total)) {
+      break;
+    }
+  }
+
+  return { apiCalls, error, rateLimited, matches };
+}
+
+async function resolveRunReplays(env, runId, options = {}) {
+  const id = Math.floor(Number(runId));
+  if (!Number.isFinite(id) || id <= 0) {
+    return null;
+  }
+
+  if (_inflightReplayResolves.has(id)) {
+    return await _inflightReplayResolves.get(id);
+  }
+
+  const workPromise = (async () => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const run = await env.DB.prepare(
+      'SELECT id, player_id, mode, played_at, total_play_seconds, created_at, end_reason, cleared_count, total_score FROM runs WHERE id = ? LIMIT 1'
+    )
+      .bind(id)
+      .first();
+
+    if (!run) {
+      return null;
+    }
+
+    const songsRes = await env.DB.prepare(
+      `SELECT id, song_order, song_hash, song_name, difficulty, characteristic, score, accuracy_percent, cleared, stars, step_band,
+              ss_score_id, bl_score_id, ss_replay_state, bl_replay_state, replay_checked_at, replay_resolved_at, replay_attempts
+       FROM run_songs
+       WHERE run_id = ?
+       ORDER BY song_order ASC`
+    )
+      .bind(id)
+      .all();
+
+    const songRows = songsRes.results || [];
+
+    if (!isSteamId64(run.player_id)) {
+      return {
+        cached: true,
+        skipped_non_steam: true,
+        in_progress: false,
+        degraded: false,
+        ss_api_calls: 0,
+        bl_api_calls: 0,
+        songs: songRows.map(formatSongWithReplays),
+      };
+    }
+
+    const actions = songRows.map((row) => computeSongNeedsAction(row, nowMs));
+    const needSsPending = actions.some((a) => a.ssPendingDue);
+    const needBlPending = actions.some((a) => a.blPendingDue);
+    const needAnyRecheck = actions.some((a) => a.ssRecheckDue || a.blRecheckDue);
+
+    if (!needSsPending && !needBlPending && !needAnyRecheck) {
+      return {
+        cached: true,
+        skipped_non_steam: false,
+        in_progress: false,
+        degraded: false,
+        ss_api_calls: 0,
+        bl_api_calls: 0,
+        songs: songRows.map(formatSongWithReplays),
+      };
+    }
+
+    const kv = env?.BL_CATALOG_KV || null;
+    const lockKey = `${REPLAY_LOCK_KV_PREFIX}${id}`;
+    let lockAcquired = false;
+
+    if (kv) {
+      try {
+        const existingLock = await kv.get(lockKey);
+        if (existingLock) {
+          return {
+            cached: true,
+            skipped_non_steam: false,
+            in_progress: true,
+            degraded: false,
+            ss_api_calls: 0,
+            bl_api_calls: 0,
+            songs: songRows.map(formatSongWithReplays),
+          };
+        }
+        await kv.put(lockKey, nowIso, { expirationTtl: REPLAY_LOCK_TTL_SECONDS });
+        lockAcquired = true;
+      } catch {
+        // Proceed without distributed lock if KV is temporarily unavailable
+      }
+    }
+
+    try {
+      const { windowStartMs, windowEndMs, runEndMs } = computeRunReplayWindow(run);
+      const isOldRun = nowMs - runEndMs > REPLAY_OLD_RUN_THRESHOLD_MS;
+
+      let ssApiCalls = 0;
+      let blApiCalls = 0;
+      let degraded = false;
+
+      const [ssRes, blRes] = await Promise.all([
+        needSsPending
+          ? fetchScoreSaberWindowScores(run.player_id, windowStartMs, windowEndMs)
+          : Promise.resolve(null),
+        needBlPending
+          ? fetchBeatLeaderWindowScores(run.player_id, windowStartMs, windowEndMs)
+          : Promise.resolve(null),
+      ]);
+
+      if (ssRes) {
+        ssApiCalls += ssRes.apiCalls;
+        if (ssRes.error) degraded = true;
+      }
+      if (blRes) {
+        blApiCalls += blRes.apiCalls;
+        if (blRes.error) degraded = true;
+      }
+
+      // Build match lookup maps
+      const ssMap = new Map();
+      if (ssRes && !ssRes.error) {
+        for (const m of ssRes.matches) {
+          const key = makeReplayMatchKey(m.hash, m.difficulty, m.characteristic, m.baseScore);
+          if (!ssMap.has(key)) ssMap.set(key, []);
+          ssMap.get(key).push(m);
+        }
+      }
+
+      const blMap = new Map();
+      if (blRes && !blRes.error) {
+        for (const m of blRes.matches) {
+          const key = makeReplayMatchKey(m.hash, m.difficulty, m.characteristic, m.baseScore);
+          if (!blMap.has(key)) blMap.set(key, []);
+          blMap.get(key).push(m);
+        }
+      }
+
+      const updatedRows = [];
+      const dirtyUpdates = [];
+      let recheckBudget = REPLAY_RECHECK_BUDGET;
+
+      for (let i = 0; i < songRows.length; i++) {
+        const orig = songRows[i];
+        const act = actions[i];
+        const next = { ...orig };
+        let changed = false;
+        let attemptedCleanly = false;
+        let resolvedNow = false;
+        let touchCheckedAt = false;
+
+        const key = makeReplayMatchKey(orig.song_hash, orig.difficulty, orig.characteristic, orig.score);
+        const isCleared = Number(orig.cleared) === 1;
+        const nextAttempts = (Number(orig.replay_attempts) || 0) + 1;
+
+        // ScoreSaber pending resolution
+        if (act.ssPendingDue && ssRes) {
+          touchCheckedAt = true;
+          changed = true;
+          if (!ssRes.error) {
+            attemptedCleanly = true;
+            const candidates = ssMap.get(key) || [];
+            const outcomeFiltered = candidates.filter((c) => {
+              if (!c.playOutcome) return true;
+              return isCleared ? c.playOutcome === 'CLEAR' : c.playOutcome !== 'CLEAR';
+            });
+            const best = outcomeFiltered.find((c) => c.hasReplay) || outcomeFiltered[0] || null;
+            if (best && best.hasReplay) {
+              next.ss_score_id = best.scoreId;
+              next.ss_replay_state = 'found';
+              resolvedNow = true;
+            } else if (best && !best.hasReplay) {
+              next.ss_score_id = null;
+              next.ss_replay_state = 'no_replay';
+            } else if (isOldRun || nextAttempts >= REPLAY_MAX_ATTEMPTS) {
+              next.ss_score_id = null;
+              next.ss_replay_state = 'none';
+            }
+          }
+        }
+
+        // BeatLeader pending resolution
+        if (act.blPendingDue && blRes) {
+          touchCheckedAt = true;
+          changed = true;
+          if (!blRes.error) {
+            attemptedCleanly = true;
+            const candidates = blMap.get(key) || [];
+            const best = candidates.find((c) => c.hasReplay) || candidates[0] || null;
+            if (best && best.hasReplay) {
+              next.bl_score_id = best.scoreId;
+              next.bl_replay_state = 'found';
+              resolvedNow = true;
+            } else if (best && !best.hasReplay) {
+              next.bl_score_id = null;
+              next.bl_replay_state = 'no_replay';
+            } else if (isOldRun || nextAttempts >= REPLAY_MAX_ATTEMPTS) {
+              next.bl_score_id = null;
+              next.bl_replay_state = 'none';
+            }
+          }
+        } else if (!isCleared && String(next.bl_replay_state || 'pending') === 'pending') {
+          // BeatLeader only stores cleared personal bests; mark fail songs as 'none' without calling BL
+          next.bl_score_id = null;
+          next.bl_replay_state = 'none';
+          changed = true;
+          if (touchCheckedAt || act.ssPendingDue) {
+            touchCheckedAt = true;
+          }
+        }
+
+        // ScoreSaber expiration recheck
+        if (act.ssRecheckDue && recheckBudget > 0 && next.ss_score_id) {
+          recheckBudget--;
+          ssApiCalls++;
+          const checkRes = await fetchReplayApiJson(`https://scoresaber.com/api/v2/scores/${encodeURIComponent(next.ss_score_id)}`);
+          if (checkRes.notFound || (checkRes.ok && !checkRes.data?.score?.hasReplay)) {
+            next.ss_score_id = null;
+            next.ss_replay_state = 'expired';
+            touchCheckedAt = true;
+            changed = true;
+          } else if (checkRes.ok && checkRes.data?.score?.hasReplay) {
+            resolvedNow = true;
+            touchCheckedAt = true;
+            changed = true;
+          } else {
+            degraded = true;
+          }
+        }
+
+        // BeatLeader expiration recheck
+        if (act.blRecheckDue && recheckBudget > 0 && next.bl_score_id) {
+          recheckBudget--;
+          blApiCalls++;
+          const checkRes = await fetchReplayApiJson(`https://api.beatleader.com/score/${encodeURIComponent(next.bl_score_id)}`);
+          const hasBlReplay = Boolean(typeof checkRes.data?.replay === 'string' && checkRes.data.replay.trim().length > 0);
+          if (checkRes.notFound || (checkRes.ok && !hasBlReplay)) {
+            next.bl_score_id = null;
+            next.bl_replay_state = 'expired';
+            touchCheckedAt = true;
+            changed = true;
+          } else if (checkRes.ok && hasBlReplay) {
+            resolvedNow = true;
+            touchCheckedAt = true;
+            changed = true;
+          } else {
+            degraded = true;
+          }
+        }
+
+        if (changed) {
+          if (attemptedCleanly) {
+            next.replay_attempts = nextAttempts;
+          }
+          if (touchCheckedAt) {
+            next.replay_checked_at = nowIso;
+          }
+          if (resolvedNow) {
+            next.replay_resolved_at = nowIso;
+          }
+          dirtyUpdates.push(next);
+        }
+
+        updatedRows.push(next);
+      }
+
+      if (dirtyUpdates.length > 0) {
+        const updateStmt = env.DB.prepare(
+          `UPDATE run_songs
+           SET ss_score_id = ?, bl_score_id = ?, ss_replay_state = ?, bl_replay_state = ?,
+               replay_checked_at = ?, replay_resolved_at = ?, replay_attempts = ?
+           WHERE id = ?`
+        );
+        const batch = dirtyUpdates.map((s) =>
+          updateStmt.bind(
+            s.ss_score_id || null,
+            s.bl_score_id || null,
+            s.ss_replay_state || 'pending',
+            s.bl_replay_state || 'pending',
+            s.replay_checked_at || null,
+            s.replay_resolved_at || null,
+            Number(s.replay_attempts) || 0,
+            s.id
+          )
+        );
+        await env.DB.batch(batch);
+      }
+
+      return {
+        cached: false,
+        skipped_non_steam: false,
+        in_progress: false,
+        degraded,
+        ss_api_calls: ssApiCalls,
+        bl_api_calls: blApiCalls,
+        songs: updatedRows.map(formatSongWithReplays),
+      };
+    } finally {
+      if (lockAcquired && kv) {
+        await kv.delete(lockKey).catch(() => null);
+      }
+    }
+  })();
+
+  _inflightReplayResolves.set(id, workPromise);
+  try {
+    return await workPromise;
+  } finally {
+    _inflightReplayResolves.delete(id);
+  }
+}
+
 async function handleGetRunDetail(runId, env) {
   const id = Math.floor(Number(runId));
   if (!Number.isFinite(id) || id <= 0) {
@@ -1480,15 +2093,56 @@ async function handleGetRunDetail(runId, env) {
   }
 
   const songsRes = await env.DB.prepare(
-    'SELECT song_order, song_hash, song_name, difficulty, characteristic, score, accuracy_percent, cleared, stars, step_band FROM run_songs WHERE run_id = ? ORDER BY song_order ASC'
+    `SELECT song_order, song_hash, song_name, difficulty, characteristic, score, accuracy_percent, cleared, stars, step_band,
+            ss_score_id, bl_score_id, ss_replay_state, bl_replay_state, replay_checked_at, replay_resolved_at, replay_attempts
+     FROM run_songs
+     WHERE run_id = ?
+     ORDER BY song_order ASC`
   )
     .bind(id)
     .all();
 
+  const songs = (songsRes.results || []).map(formatSongWithReplays);
+  const replaysNeedsResolve = runNeedsReplayResolution(run, songs, Date.now());
+
   return jsonResponse({
     ok: true,
     run,
-    songs: songsRes.results || [],
+    songs,
+    replays_needs_resolve: replaysNeedsResolve,
+  });
+}
+
+async function handleGetRunReplays(runId, env) {
+  const id = Math.floor(Number(runId));
+  if (!Number.isFinite(id) || id <= 0) {
+    return jsonResponse({ ok: false, error: 'Invalid run id' }, 400);
+  }
+
+  const visible = await env.DB.prepare(`
+    SELECT r.id
+    FROM runs r
+    WHERE r.id = ?
+      AND COALESCE(r.hidden, 0) = 0
+      AND r.player_id NOT IN (SELECT player_id FROM banned_players)
+    LIMIT 1
+  `)
+    .bind(id)
+    .first();
+
+  if (!visible) {
+    return jsonResponse({ ok: false, error: 'Run not found' }, 404);
+  }
+
+  const result = await resolveRunReplays(env, id, { source: 'api' });
+  if (!result) {
+    return jsonResponse({ ok: false, error: 'Run not found' }, 404);
+  }
+
+  return jsonResponse({
+    ok: true,
+    run_id: id,
+    ...result,
   });
 }
 
@@ -2123,6 +2777,11 @@ export default {
       const playlistMatch = path.match(/^\/api\/runs\/(\d+)\/playlist\.bplist$/);
       if (request.method === 'GET' && playlistMatch) {
         return await handleGetRunPlaylist(playlistMatch[1], env);
+      }
+
+      const replaysMatch = path.match(/^\/api\/runs\/(\d+)\/replays$/);
+      if (request.method === 'GET' && replaysMatch) {
+        return await handleGetRunReplays(replaysMatch[1], env);
       }
 
       const runMatch = path.match(/^\/api\/runs\/(\d+)$/);

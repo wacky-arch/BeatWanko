@@ -696,7 +696,54 @@ a.player-name:hover {
 
 .modal-body {
   overflow-y: auto;
+  overflow-x: auto;
   padding: 0;
+}
+
+.replay-cell {
+  white-space: nowrap;
+}
+
+.replay-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.replay-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  padding: 3px 7px;
+  border-radius: 6px;
+  text-decoration: none;
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+
+.replay-badge:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.15);
+}
+
+.replay-badge-ss {
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--gold);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.replay-badge-bl {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.48);
+}
+
+.replay-loading-hint {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .history-list {

@@ -9,6 +9,7 @@
   let showingArchive = false;
   let selectedArchiveYear = 'all';
   let activeRunForDownload = null;
+  let activeRunModalSeq = 0;
 
   const els = {
     modVersionLabel: document.getElementById('mod-version-label'),
@@ -460,23 +461,69 @@
     document.getElementById(id).classList.add('hidden');
   }
 
+  function renderReplayBadges(song) {
+    const ssUrl =
+      song?.ss_replay_url ||
+      (/^\d+$/.test(String(song?.ss_score_id || ''))
+        ? `https://watch.scoresaber.com/?scoreId=${String(song.ss_score_id)}`
+        : '');
+    const blUrl =
+      song?.bl_replay_url ||
+      (/^\d+$/.test(String(song?.bl_score_id || ''))
+        ? `https://replay.beatleader.com/?scoreId=${String(song.bl_score_id)}`
+        : '');
+    const parts = [];
+    if (ssUrl) {
+      parts.push(
+        `<a class="replay-badge replay-badge-ss" href="${escapeHtml(ssUrl)}" target="_blank" rel="noopener noreferrer" title="ScoreSaber リプレイを見る">▶SS</a>`
+      );
+    }
+    if (blUrl) {
+      parts.push(
+        `<a class="replay-badge replay-badge-bl" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" title="BeatLeader リプレイを見る">▶BL</a>`
+      );
+    }
+    return parts.length ? `<div class="replay-badges">${parts.join('')}</div>` : '';
+  }
+
+  function updateRunModalReplays(songs) {
+    if (!Array.isArray(songs)) return;
+    const byOrder = new Map();
+    for (const s of songs) {
+      byOrder.set(Number(s.song_order), s);
+    }
+    const cells = els.runSongsBody.querySelectorAll('.replay-cell[data-replay-order]');
+    for (const cell of cells) {
+      const order = Number(cell.dataset.replayOrder);
+      const song = byOrder.get(order);
+      if (song) {
+        cell.innerHTML = renderReplayBadges(song);
+      }
+    }
+  }
+
   async function openRunModal(runId) {
+    const seq = ++activeRunModalSeq;
     openModal('run-modal');
-    els.runSongsBody.innerHTML = '<tr><td colspan="7" class="empty-cell">読み込み中...</td></tr>';
+    els.runSongsBody.innerHTML = '<tr><td colspan="8" class="empty-cell">読み込み中...</td></tr>';
 
     let run;
     let songs;
+    let replaysNeedsResolve = false;
     try {
       const res = await fetchJson(`/api/runs/${encodeURIComponent(runId)}`);
+      if (seq !== activeRunModalSeq) return;
       run = res.run;
       songs = res.songs || [];
+      replaysNeedsResolve = Boolean(res.replays_needs_resolve);
     } catch (err) {
-      els.runSongsBody.innerHTML = `<tr><td colspan="7" class="empty-cell">取得失敗：${escapeHtml(err.message)}</td></tr>`;
+      if (seq !== activeRunModalSeq) return;
+      els.runSongsBody.innerHTML = `<tr><td colspan="8" class="empty-cell">取得失敗：${escapeHtml(err.message)}</td></tr>`;
       return;
     }
 
     if (!run) {
-      els.runSongsBody.innerHTML = '<tr><td colspan="7" class="empty-cell">ランが見つかりませんでした。</td></tr>';
+      els.runSongsBody.innerHTML = '<tr><td colspan="8" class="empty-cell">ランが見つかりませんでした。</td></tr>';
       return;
     }
 
@@ -487,6 +534,7 @@
       <span>クリア曲数：<strong>${Number(run.cleared_count)}杯</strong> ${formatEndReasonBadge(run.end_reason, run.mode, run.cleared_count)}</span>
       <span>合計スコア：<strong>${Number(run.total_score).toLocaleString('ja-JP')}</strong></span>
       <span>プレイ曲数（Fail含む）：<strong>${songs.length}曲</strong></span>
+      ${replaysNeedsResolve ? '<span id="run-replay-loading" class="replay-loading-hint">リプレイ確認中...</span>' : ''}
     `;
 
     els.runSongsBody.innerHTML = songs
@@ -504,10 +552,31 @@
             <td class="score-cell">${Number(s.score).toLocaleString('ja-JP')}</td>
             <td>${Number(s.accuracy_percent).toFixed(1)}%</td>
             <td>${statusBadge}</td>
+            <td class="replay-cell" data-replay-order="${Number(s.song_order)}">${renderReplayBadges(s)}</td>
           </tr>
         `;
       })
       .join('');
+
+    if (replaysNeedsResolve) {
+      try {
+        const replayRes = await fetchJson(`/api/runs/${encodeURIComponent(runId)}/replays`);
+        if (seq !== activeRunModalSeq) return;
+        if (Array.isArray(replayRes?.songs)) {
+          updateRunModalReplays(replayRes.songs);
+          if (activeRunForDownload && Number(activeRunForDownload.run?.id) === Number(runId)) {
+            activeRunForDownload.songs = replayRes.songs;
+          }
+        }
+      } catch {
+        // Leave existing badges intact if replay resolution fails
+      } finally {
+        if (seq === activeRunModalSeq) {
+          const loadingEl = document.getElementById('run-replay-loading');
+          if (loadingEl) loadingEl.remove();
+        }
+      }
+    }
   }
 
   async function openPlayerHistory(playerId, playerName) {
