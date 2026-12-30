@@ -1,4 +1,7 @@
 (() => {
+  const STEAM_ID64_REGEX = /^7656119\d{10}$/;
+  const REPLAY_MAX_ATTEMPTS = 4;
+
   const urlParams = new URLSearchParams(window.location.search);
   const configuredApi = (urlParams.get('api') || window.BEATWANKO_CONFIG?.API_BASE_URL || '').trim().replace(/\/+$/, '');
   const initialModeParam = (urlParams.get('mode') || '').trim();
@@ -461,7 +464,7 @@
     document.getElementById(id).classList.add('hidden');
   }
 
-  function renderReplayBadges(song) {
+  function getSongReplayDisplayState(song, context = {}) {
     const ssUrl =
       song?.ss_replay_url ||
       (/^\d+$/.test(String(song?.ss_score_id || ''))
@@ -472,21 +475,201 @@
       (/^\d+$/.test(String(song?.bl_score_id || ''))
         ? `https://replay.beatleader.com/?scoreId=${String(song.bl_score_id)}`
         : '');
-    const parts = [];
-    if (ssUrl) {
-      parts.push(
-        `<a class="replay-badge replay-badge-ss" href="${escapeHtml(ssUrl)}" target="_blank" rel="noopener noreferrer" title="ScoreSaber リプレイを見る">▶SS</a>`
-      );
+    if (ssUrl || blUrl) {
+      return { kind: 'badges', ssUrl, blUrl, label: '', title: '' };
     }
-    if (blUrl) {
-      parts.push(
-        `<a class="replay-badge replay-badge-bl" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" title="BeatLeader リプレイを見る">▶BL</a>`
-      );
+
+    const replaysSupported = context.replaysSupported !== false;
+    const ssState = String(song?.ss_replay_state || 'pending');
+    const blState = String(song?.bl_replay_state || 'pending');
+    const isCleared = Number(song?.cleared) === 1;
+    const attempts = Number(song?.replay_attempts) || 0;
+    const ssIsPending = replaysSupported && ssState === 'pending' && attempts < REPLAY_MAX_ATTEMPTS;
+    const blIsPending = replaysSupported && isCleared && blState === 'pending' && attempts < REPLAY_MAX_ATTEMPTS;
+    const anyPending = ssIsPending || blIsPending;
+
+    if (!replaysSupported) {
+      return {
+        kind: 'none',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ無し',
+        title: 'リプレイ対象外（SteamID以外）またはリプレイはありません',
+      };
     }
-    return parts.length ? `<div class="replay-badges">${parts.join('')}</div>` : '';
+
+    if (context.resolving) {
+      if (anyPending) {
+        return {
+          kind: 'loading',
+          ssUrl: '',
+          blUrl: '',
+          label: 'リプレイ確認中…',
+          title: 'ScoreSaber / BeatLeader のリプレイを確認しています',
+        };
+      }
+      return {
+        kind: 'none',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ無し',
+        title: 'リプレイが見つかりませんでした',
+      };
+    }
+
+    if (context.fetchFailed) {
+      if (anyPending) {
+        return {
+          kind: 'error',
+          ssUrl: '',
+          blUrl: '',
+          label: 'リプレイ取得失敗',
+          title: 'リプレイ情報の取得に失敗しました。時間をおいて再度お試しください',
+        };
+      }
+      return {
+        kind: 'none',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ無し',
+        title: 'リプレイが見つかりませんでした',
+      };
+    }
+
+    if (context.inProgress) {
+      if (anyPending) {
+        return {
+          kind: 'loading',
+          ssUrl: '',
+          blUrl: '',
+          label: 'リプレイ確認中…',
+          title: '現在リプレイを照会中です。しばらくしてから再度開いてください',
+        };
+      }
+      return {
+        kind: 'none',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ無し',
+        title: 'リプレイが見つかりませんでした',
+      };
+    }
+
+    if (context.degraded) {
+      const ssFailed = typeof context.ssDegraded === 'boolean' ? context.ssDegraded : true;
+      const blFailed = typeof context.blDegraded === 'boolean' ? context.blDegraded : true;
+      if ((ssIsPending && ssFailed) || (blIsPending && blFailed)) {
+        return {
+          kind: 'error',
+          ssUrl: '',
+          blUrl: '',
+          label: 'リプレイ取得失敗',
+          title: '外部リプレイAPIからの取得に失敗しました。時間をおいて再度お試しください',
+        };
+      }
+      if (anyPending) {
+        return {
+          kind: 'loading',
+          ssUrl: '',
+          blUrl: '',
+          label: 'リプレイ確認中…',
+          title: 'リプレイの反映待ち（再試行待ち）です',
+        };
+      }
+      return {
+        kind: 'none',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ無し',
+        title: 'リプレイが見つかりませんでした',
+      };
+    }
+
+    if (anyPending) {
+      return {
+        kind: 'loading',
+        ssUrl: '',
+        blUrl: '',
+        label: 'リプレイ確認中…',
+        title: 'リプレイの反映待ち（再試行待ち）です。しばらくしてから再度開いてください',
+      };
+    }
+
+    return {
+      kind: 'none',
+      ssUrl: '',
+      blUrl: '',
+      label: 'リプレイ無し',
+      title: 'ScoreSaber / BeatLeader にこのプレイのリプレイが見つかりませんでした',
+    };
   }
 
-  function updateRunModalReplays(songs) {
+  function renderReplayBadges(song, context = {}) {
+    const state = getSongReplayDisplayState(song, context);
+    if (state.kind === 'badges') {
+      const parts = [];
+      if (state.ssUrl) {
+        parts.push(
+          `<a class="replay-badge replay-badge-ss" href="${escapeHtml(state.ssUrl)}" target="_blank" rel="noopener noreferrer" title="ScoreSaber リプレイを見る">▶SS</a>`
+        );
+      }
+      if (state.blUrl) {
+        parts.push(
+          `<a class="replay-badge replay-badge-bl" href="${escapeHtml(state.blUrl)}" target="_blank" rel="noopener noreferrer" title="BeatLeader リプレイを見る">▶BL</a>`
+        );
+      }
+      return `<div class="replay-badges">${parts.join('')}</div>`;
+    }
+    if (state.kind === 'loading') {
+      return `<span class="replay-status replay-status-loading" title="${escapeHtml(state.title)}">${escapeHtml(state.label)}</span>`;
+    }
+    if (state.kind === 'error') {
+      return `<span class="replay-status replay-status-error" title="${escapeHtml(state.title)}">${escapeHtml(state.label)}</span>`;
+    }
+    return `<span class="replay-status replay-status-none" title="${escapeHtml(state.title)}">${escapeHtml(state.label)}</span>`;
+  }
+
+  function updateRunReplaySummaryStatus(context = {}, songs = []) {
+    const existing = document.getElementById('run-replay-status');
+    let cls = '';
+    let text = '';
+
+    if (context.resolving) {
+      cls = 'replay-loading-hint';
+      text = 'リプレイ確認中…';
+    } else if (context.fetchFailed) {
+      cls = 'replay-error-hint';
+      text = '⚠ リプレイ情報の取得に失敗しました';
+    } else if (context.degraded) {
+      cls = 'replay-error-hint';
+      text = '⚠ 一部リプレイ情報の取得に失敗しました';
+    } else if (
+      context.inProgress ||
+      (Array.isArray(songs) && songs.some((s) => getSongReplayDisplayState(s, context).kind === 'loading'))
+    ) {
+      cls = 'replay-loading-hint';
+      text = '一部リプレイは反映待ち（確認中）です';
+    }
+
+    if (!text) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    if (existing) {
+      existing.className = cls;
+      existing.textContent = text;
+      return;
+    }
+
+    const span = document.createElement('span');
+    span.id = 'run-replay-status';
+    span.className = cls;
+    span.textContent = text;
+    els.runSummaryBar.appendChild(span);
+  }
+
+  function updateRunModalReplays(songs, context = {}) {
     if (!Array.isArray(songs)) return;
     const byOrder = new Map();
     for (const s of songs) {
@@ -497,7 +680,7 @@
       const order = Number(cell.dataset.replayOrder);
       const song = byOrder.get(order);
       if (song) {
-        cell.innerHTML = renderReplayBadges(song);
+        cell.innerHTML = renderReplayBadges(song, context);
       }
     }
   }
@@ -510,12 +693,17 @@
     let run;
     let songs;
     let replaysNeedsResolve = false;
+    let replaysSupported = true;
     try {
       const res = await fetchJson(`/api/runs/${encodeURIComponent(runId)}`);
       if (seq !== activeRunModalSeq) return;
       run = res.run;
       songs = res.songs || [];
       replaysNeedsResolve = Boolean(res.replays_needs_resolve);
+      replaysSupported =
+        typeof res.replays_supported === 'boolean'
+          ? res.replays_supported
+          : STEAM_ID64_REGEX.test(String(run?.player_id || '').trim());
     } catch (err) {
       if (seq !== activeRunModalSeq) return;
       els.runSongsBody.innerHTML = `<tr><td colspan="8" class="empty-cell">取得失敗：${escapeHtml(err.message)}</td></tr>`;
@@ -527,6 +715,16 @@
       return;
     }
 
+    const initialCtx = {
+      replaysSupported,
+      resolving: replaysNeedsResolve,
+      fetchFailed: false,
+      degraded: false,
+      ssDegraded: false,
+      blDegraded: false,
+      inProgress: false,
+    };
+
     activeRunForDownload = { run, songs };
     els.runModalTitle.textContent = `${run.display_name} — ${getRankingTitle(run.mode, run.mode_label)}`;
     els.runModalSub.textContent = `${formatDate(run.played_at)} ／ プレイ時間：${formatDuration(run.total_play_seconds)}`;
@@ -534,8 +732,8 @@
       <span>クリア曲数：<strong>${Number(run.cleared_count)}杯</strong> ${formatEndReasonBadge(run.end_reason, run.mode, run.cleared_count)}</span>
       <span>合計スコア：<strong>${Number(run.total_score).toLocaleString('ja-JP')}</strong></span>
       <span>プレイ曲数（Fail含む）：<strong>${songs.length}曲</strong></span>
-      ${replaysNeedsResolve ? '<span id="run-replay-loading" class="replay-loading-hint">リプレイ確認中...</span>' : ''}
     `;
+    updateRunReplaySummaryStatus(initialCtx, songs);
 
     els.runSongsBody.innerHTML = songs
       .map((s) => {
@@ -552,7 +750,7 @@
             <td class="score-cell">${Number(s.score).toLocaleString('ja-JP')}</td>
             <td>${Number(s.accuracy_percent).toFixed(1)}%</td>
             <td>${statusBadge}</td>
-            <td class="replay-cell" data-replay-order="${Number(s.song_order)}">${renderReplayBadges(s)}</td>
+            <td class="replay-cell" data-replay-order="${Number(s.song_order)}">${renderReplayBadges(s, initialCtx)}</td>
           </tr>
         `;
       })
@@ -562,19 +760,37 @@
       try {
         const replayRes = await fetchJson(`/api/runs/${encodeURIComponent(runId)}/replays`);
         if (seq !== activeRunModalSeq) return;
-        if (Array.isArray(replayRes?.songs)) {
-          updateRunModalReplays(replayRes.songs);
-          if (activeRunForDownload && Number(activeRunForDownload.run?.id) === Number(runId)) {
-            activeRunForDownload.songs = replayRes.songs;
-          }
+        if (!replayRes || replayRes.ok === false || !Array.isArray(replayRes.songs)) {
+          throw new Error('Invalid replay response');
+        }
+        const resolvedSongs = replayRes.songs;
+        const resolvedCtx = {
+          replaysSupported: replayRes.skipped_non_steam ? false : replaysSupported,
+          resolving: false,
+          fetchFailed: false,
+          degraded: Boolean(replayRes.degraded),
+          ssDegraded: typeof replayRes.ss_degraded === 'boolean' ? replayRes.ss_degraded : Boolean(replayRes.degraded),
+          blDegraded: typeof replayRes.bl_degraded === 'boolean' ? replayRes.bl_degraded : Boolean(replayRes.degraded),
+          inProgress: Boolean(replayRes.in_progress),
+        };
+        updateRunModalReplays(resolvedSongs, resolvedCtx);
+        updateRunReplaySummaryStatus(resolvedCtx, resolvedSongs);
+        if (activeRunForDownload && Number(activeRunForDownload.run?.id) === Number(runId)) {
+          activeRunForDownload.songs = resolvedSongs;
         }
       } catch {
-        // Leave existing badges intact if replay resolution fails
-      } finally {
-        if (seq === activeRunModalSeq) {
-          const loadingEl = document.getElementById('run-replay-loading');
-          if (loadingEl) loadingEl.remove();
-        }
+        if (seq !== activeRunModalSeq) return;
+        const failedCtx = {
+          replaysSupported,
+          resolving: false,
+          fetchFailed: true,
+          degraded: true,
+          ssDegraded: true,
+          blDegraded: true,
+          inProgress: false,
+        };
+        updateRunModalReplays(songs, failedCtx);
+        updateRunReplaySummaryStatus(failedCtx, songs);
       }
     }
   }

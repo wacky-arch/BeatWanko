@@ -1796,6 +1796,8 @@ async function resolveRunReplays(env, runId, options = {}) {
         skipped_non_steam: true,
         in_progress: false,
         degraded: false,
+        ss_degraded: false,
+        bl_degraded: false,
         ss_api_calls: 0,
         bl_api_calls: 0,
         songs: songRows.map(formatSongWithReplays),
@@ -1813,6 +1815,8 @@ async function resolveRunReplays(env, runId, options = {}) {
         skipped_non_steam: false,
         in_progress: false,
         degraded: false,
+        ss_degraded: false,
+        bl_degraded: false,
         ss_api_calls: 0,
         bl_api_calls: 0,
         songs: songRows.map(formatSongWithReplays),
@@ -1832,6 +1836,8 @@ async function resolveRunReplays(env, runId, options = {}) {
             skipped_non_steam: false,
             in_progress: true,
             degraded: false,
+            ss_degraded: false,
+            bl_degraded: false,
             ss_api_calls: 0,
             bl_api_calls: 0,
             songs: songRows.map(formatSongWithReplays),
@@ -1851,6 +1857,8 @@ async function resolveRunReplays(env, runId, options = {}) {
       let ssApiCalls = 0;
       let blApiCalls = 0;
       let degraded = false;
+      let ssDegraded = false;
+      let blDegraded = false;
 
       const [ssRes, blRes] = await Promise.all([
         needSsPending
@@ -1863,11 +1871,17 @@ async function resolveRunReplays(env, runId, options = {}) {
 
       if (ssRes) {
         ssApiCalls += ssRes.apiCalls;
-        if (ssRes.error) degraded = true;
+        if (ssRes.error) {
+          degraded = true;
+          ssDegraded = true;
+        }
       }
       if (blRes) {
         blApiCalls += blRes.apiCalls;
-        if (blRes.error) degraded = true;
+        if (blRes.error) {
+          degraded = true;
+          blDegraded = true;
+        }
       }
 
       // Build match lookup maps
@@ -1978,6 +1992,7 @@ async function resolveRunReplays(env, runId, options = {}) {
             changed = true;
           } else {
             degraded = true;
+            ssDegraded = true;
           }
         }
 
@@ -1998,6 +2013,7 @@ async function resolveRunReplays(env, runId, options = {}) {
             changed = true;
           } else {
             degraded = true;
+            blDegraded = true;
           }
         }
 
@@ -2044,6 +2060,8 @@ async function resolveRunReplays(env, runId, options = {}) {
         skipped_non_steam: false,
         in_progress: false,
         degraded,
+        ss_degraded: ssDegraded,
+        bl_degraded: blDegraded,
         ss_api_calls: ssApiCalls,
         bl_api_calls: blApiCalls,
         songs: updatedRows.map(formatSongWithReplays),
@@ -2109,6 +2127,7 @@ async function handleGetRunDetail(runId, env) {
     ok: true,
     run,
     songs,
+    replays_supported: isSteamId64(run.player_id),
     replays_needs_resolve: replaysNeedsResolve,
   });
 }
