@@ -68,6 +68,7 @@ public class Plugin
 				Log?.Error("[BeatWanko] No MenuTransitionsHelper method could be patched; BeatWanko is inactive.");
 			}
 			SongDetailsBridge.KickInit();
+			BlRankedCatalog.KickFetch();
 			PlayerIdentity.KickResolve();
 			try
 			{

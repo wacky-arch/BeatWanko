@@ -1,17 +1,33 @@
-const API_VERSION = '1.2.0';
-const VALID_MODES = new Set(['unconditional', 'stepup', 'endurance']);
+const API_VERSION = '1.2.2';
 const VALID_END_REASONS = new Set(['fail', 'close_lid', 'complete']);
-const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
+const VALID_RULE_TYPES = new Set(['unconditional', 'stepup', 'filter']);
+const VALID_CATEGORIES = new Set(['permanent', 'limited']);
+const VALID_STATUSES = new Set(['draft', 'active', 'frozen', 'hidden']);
+const VALID_SCORE_POLICIES = new Set(['cups_then_score']);
+const VALID_DIFFICULTIES = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus'];
+const SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 
-const MODE_LABELS = {
-  unconditional: '無条件ランキング',
-  stepup: 'SS⭐️ステップアップ',
-  endurance: '耐久ランキング',
-};
+const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
+const START_CLOCK_SKEW_MS = 2 * 60 * 1000;
+const DEFAULT_SUBMIT_GRACE_SECONDS = 86400;
+
+const BL_CATALOG_KV_KEY = 'bl_ranked_catalog:v1';
+const BL_CATALOG_STAGING_KEY = 'bl_ranked_catalog:staging:v1';
+const BL_CATALOG_TTL_SECONDS = 6 * 60 * 60;
+const BL_CATALOG_PAGE_SIZE = 250;
+const BL_CATALOG_MIN_SONGS = 100;
+const BL_CATALOG_MIN_DIFFS = 500;
+const BL_CATALOG_STAGING_TTL_MS = 30 * 60 * 1000;
+const BL_CATALOG_MEM_TTL_MS = 60 * 1000;
+const BL_CATALOG_WARM_COOLDOWN_MS = 1000;
+const BL_CATALOG_REFRESH_COOLDOWN_MS = 30 * 1000;
+
+let _memBlCatalog = null;
+let _lastRefreshAttemptMs = 0;
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
@@ -34,6 +50,11 @@ function normalizeDiffName(diff) {
   return 'Expert';
 }
 
+function diffNameToRank(diff) {
+  const idx = VALID_DIFFICULTIES.indexOf(normalizeDiffName(diff));
+  return idx >= 0 ? idx : 3;
+}
+
 function normalizeCharacteristic(ch) {
   const s = String(ch || 'Standard').trim();
   return s.length > 0 ? s.slice(0, 32) : 'Standard';
@@ -45,6 +66,244 @@ function isBetterRun(clearedCount, totalScore, existingBest) {
     return clearedCount > existingBest.cleared_count;
   }
   return totalScore > existingBest.total_score;
+}
+
+function parseRuleConfig(row) {
+  if (!row) return {};
+  if (typeof row.rule_config_json === 'object' && row.rule_config_json !== null) {
+    return row.rule_config_json;
+  }
+  try {
+    const parsed = JSON.parse(String(row.rule_config_json || '{}'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseIsoMs(value) {
+  if (value === null || value === undefined) return null;
+  const s = String(value).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = pa[i] || 0;
+    const bv = pb[i] || 0;
+    if (av !== bv) return av < bv ? -1 : 1;
+  }
+  return 0;
+}
+
+function computeEffectiveStatus(row, nowMs = Date.now()) {
+  const status = String(row?.status || 'active').trim();
+  if (status === 'hidden') {
+    return {
+      effective_status: 'hidden',
+      is_archived: true,
+      accepts_new_start: false,
+      accepts_submissions: false,
+    };
+  }
+  if (status === 'draft') {
+    return {
+      effective_status: 'draft',
+      is_archived: false,
+      accepts_new_start: false,
+      accepts_submissions: false,
+    };
+  }
+  if (status === 'frozen') {
+    return {
+      effective_status: 'frozen',
+      is_archived: true,
+      accepts_new_start: false,
+      accepts_submissions: false,
+    };
+  }
+
+  const startsAtMs = parseIsoMs(row?.starts_at);
+  const endsAtMs = parseIsoMs(row?.ends_at);
+  const rawGrace = Number(row?.submit_grace_seconds);
+  const graceSec = Number.isFinite(rawGrace) && rawGrace >= 0 ? rawGrace : DEFAULT_SUBMIT_GRACE_SECONDS;
+
+  if (startsAtMs !== null && nowMs < startsAtMs) {
+    return {
+      effective_status: 'upcoming',
+      is_archived: false,
+      accepts_new_start: false,
+      accepts_submissions: false,
+    };
+  }
+  if (endsAtMs !== null) {
+    if (nowMs > endsAtMs + graceSec * 1000) {
+      return {
+        effective_status: 'ended',
+        is_archived: true,
+        accepts_new_start: false,
+        accepts_submissions: false,
+      };
+    }
+    if (nowMs > endsAtMs) {
+      return {
+        effective_status: 'grace',
+        is_archived: true,
+        accepts_new_start: false,
+        accepts_submissions: true,
+      };
+    }
+  }
+  return {
+    effective_status: 'active',
+    is_archived: false,
+    accepts_new_start: true,
+    accepts_submissions: true,
+  };
+}
+
+function formatRankingForApi(row, stats = null, nowMs = Date.now()) {
+  const eff = computeEffectiveStatus(row, nowMs);
+  const ruleConfig = parseRuleConfig(row);
+  return {
+    slug: row.slug,
+    title: row.title,
+    short_title: row.short_title || row.title,
+    icon: row.icon || '🏆',
+    mod_icon: row.mod_icon || '★',
+    description: row.description || '',
+    category: row.category || 'permanent',
+    status: row.status || 'active',
+    effective_status: eff.effective_status,
+    is_archived: eff.is_archived,
+    accepts_new_start: eff.accepts_new_start,
+    accepts_submissions: eff.accepts_submissions,
+    rule_type: row.rule_type,
+    rule_version: Number(row.rule_version) || 1,
+    rule_config: ruleConfig,
+    score_policy: row.score_policy || 'cups_then_score',
+    starts_at: row.starts_at || null,
+    ends_at: row.ends_at || null,
+    submit_grace_seconds:
+      row.submit_grace_seconds !== null && row.submit_grace_seconds !== undefined
+        ? Number(row.submit_grace_seconds)
+        : DEFAULT_SUBMIT_GRACE_SECONDS,
+    sort_order: Number(row.sort_order) || 100,
+    min_mod_version: row.min_mod_version || '1.1.0',
+    frozen_reason: row.frozen_reason || '',
+    player_count: stats ? Number(stats.player_count) || 0 : undefined,
+    run_count: stats ? Number(stats.run_count) || 0 : undefined,
+    top_entry: stats ? stats.top_entry || null : undefined,
+    created_at: row.created_at || null,
+    updated_at: row.updated_at || null,
+  };
+}
+
+async function getRankingBySlug(env, slug) {
+  if (!slug) return null;
+  return await env.DB.prepare('SELECT * FROM rankings WHERE slug = ? LIMIT 1').bind(slug).first();
+}
+
+/**
+ * Evaluates whether a POST /api/runs submission is allowed under the ranking's
+ * lifecycle state, start/end timestamps (start-time + server grace window),
+ * and min_mod_version.
+ *
+ * Pause-friendly policy: unexplained overhead (now - played_at - total_play_seconds)
+ * is NOT capped during the grace window so players who pause for long periods
+ * before finishing a run started prior to ends_at are accepted.
+ *
+ * Returns null if accepted, or { ok: false, saved: false, reason, error }.
+ */
+function evaluateSubmissionWindow(ranking, body, nowMs = Date.now()) {
+  const status = String(ranking?.status || 'active').trim();
+  const modeTitle = ranking?.title || ranking?.slug || 'このランキング';
+
+  // 1. Status check
+  if (status === 'frozen') {
+    return {
+      ok: false,
+      saved: false,
+      reason: 'mode_frozen',
+      error: ranking.frozen_reason || `${modeTitle}は受付終了しました`,
+    };
+  }
+  if (status === 'draft' || status === 'hidden') {
+    return {
+      ok: false,
+      saved: false,
+      reason: 'ranking_unavailable',
+      error: `${modeTitle}は現在受付していません`,
+    };
+  }
+
+  const parsedPlayedAt = parseIsoMs(body?.played_at);
+  const hasValidPlayedAt = parsedPlayedAt !== null;
+  const startsAtMs = parseIsoMs(ranking?.starts_at);
+  const endsAtMs = parseIsoMs(ranking?.ends_at);
+  const rawGrace = Number(ranking?.submit_grace_seconds);
+  const graceSec = Number.isFinite(rawGrace) && rawGrace >= 0 ? rawGrace : DEFAULT_SUBMIT_GRACE_SECONDS;
+
+  // 2. Start time check
+  if (startsAtMs !== null) {
+    if (nowMs < startsAtMs) {
+      return {
+        ok: false,
+        saved: false,
+        reason: 'ranking_not_started',
+        error: `${modeTitle}はまだ開始前です（開始後に改めて挑戦してください）`,
+      };
+    }
+    if (hasValidPlayedAt && parsedPlayedAt < startsAtMs - START_CLOCK_SKEW_MS) {
+      return {
+        ok: false,
+        saved: false,
+        reason: 'ranking_not_started',
+        error: `${modeTitle}の開始時刻前に開始されたランは登録できません`,
+      };
+    }
+  }
+
+  // 3. End time check (start time < ends_at AND server arrival <= ends_at + grace; pause-friendly, no overhead cap)
+  if (endsAtMs !== null) {
+    if (nowMs > endsAtMs + graceSec * 1000) {
+      return {
+        ok: false,
+        saved: false,
+        reason: 'ranking_ended',
+        error: `${modeTitle}の受付期間は終了しました（送信猶予を超過しています）`,
+      };
+    }
+    if (nowMs > endsAtMs) {
+      if (!hasValidPlayedAt || parsedPlayedAt >= endsAtMs) {
+        return {
+          ok: false,
+          saved: false,
+          reason: 'ranking_ended',
+          error: `${modeTitle}の受付期間は終了しました（終了時刻以降に開始されたランは登録できません）`,
+        };
+      }
+    }
+  }
+
+  // 4. Minimum MOD version check
+  const minModVersion = String(ranking?.min_mod_version || '').trim();
+  const clientModVersion = String(body?.mod_version || API_VERSION).trim();
+  if (minModVersion && compareSemver(clientModVersion, minModVersion) < 0) {
+    return {
+      ok: false,
+      saved: false,
+      reason: 'mod_version_too_old',
+      error: `${modeTitle}に参加するには BeatWanko v${minModVersion} 以上への更新が必要です`,
+    };
+  }
+
+  return null;
 }
 
 async function computeIpHash(request, env) {
@@ -193,7 +452,7 @@ async function getPlayerModeRank(env, mode, playerId) {
   return { rank: 0, total_players: Number(totalRow?.cnt) || 0 };
 }
 
-function validateAndNormalizePayload(body) {
+function validateAndNormalizePayload(body, ranking) {
   if (!body || typeof body !== 'object') {
     return { error: 'Invalid JSON payload' };
   }
@@ -201,15 +460,24 @@ function validateAndNormalizePayload(body) {
   if (!/^[1-9][0-9]{9,20}$/.test(playerId)) {
     return { error: 'Invalid player_id (must be a 10-21 digit numeric platform ID)' };
   }
-  const mode = String(body.mode || '').trim();
-  if (!VALID_MODES.has(mode)) {
-    return { error: 'Invalid mode' };
+  const mode = String(ranking?.slug || body.mode || '').trim();
+  const ruleType = String(ranking?.rule_type || '').trim();
+  const cfg = parseRuleConfig(ranking);
+  const steps = ruleType === 'stepup' && Array.isArray(cfg.steps) ? cfg.steps : null;
+  if (ruleType === 'stepup' && (!steps || steps.length === 0)) {
+    return { error: `Ranking ${mode} has invalid stepup rule configuration` };
   }
+
   const endReason = String(body.end_reason || '').trim();
   if (!VALID_END_REASONS.has(endReason)) {
     return { error: 'Invalid end_reason' };
   }
-  const maxSongs = mode === 'stepup' ? 14 : 200;
+
+  const maxSongs =
+    ruleType === 'stepup'
+      ? steps.length
+      : Math.max(1, Math.min(500, Math.floor(Number(cfg.max_songs) || 200)));
+
   if (!Array.isArray(body.songs) || body.songs.length === 0 || body.songs.length > maxSongs) {
     return { error: `songs must be a non-empty array (1..${maxSongs})` };
   }
@@ -224,6 +492,26 @@ function validateAndNormalizePayload(body) {
   const platformUserName = String(body.platform_user_name || '').trim().slice(0, 64);
   const modVersion = String(body.mod_version || API_VERSION).trim().slice(0, 24);
   const gameVersion = String(body.game_version || '1.40.8').trim().slice(0, 24);
+
+  const requiredChar =
+    ruleType === 'stepup'
+      ? (cfg.characteristic ? String(cfg.characteristic).trim() : null)
+      : ruleType === 'filter'
+        ? (cfg.filter?.characteristic && String(cfg.filter.characteristic).toLowerCase() !== 'all'
+          ? String(cfg.filter.characteristic).trim()
+          : null)
+        : null;
+
+  const starTolerance = Number.isFinite(Number(cfg.star_tolerance)) ? Number(cfg.star_tolerance) : 0.02;
+
+  const filterMinDiff =
+    ruleType === 'filter' && cfg.filter?.min_difficulty !== undefined && cfg.filter?.min_difficulty !== null
+      ? Number(cfg.filter.min_difficulty)
+      : null;
+  const filterMaxDiff =
+    ruleType === 'filter' && cfg.filter?.max_difficulty !== undefined && cfg.filter?.max_difficulty !== null
+      ? Number(cfg.filter.max_difficulty)
+      : null;
 
   const songs = [];
   const seenHashes = new Set();
@@ -247,6 +535,17 @@ function validateAndNormalizePayload(body) {
     const songName = String(s.song_name || 'Unknown').trim().slice(0, 200) || 'Unknown';
     const difficulty = normalizeDiffName(s.difficulty);
     const characteristic = normalizeCharacteristic(s.characteristic);
+
+    if (requiredChar && characteristic !== requiredChar) {
+      return { error: `Invalid characteristic at index ${i} (expected ${requiredChar}, got ${characteristic})` };
+    }
+
+    if (filterMinDiff !== null && Number.isFinite(filterMinDiff) && diffNameToRank(difficulty) < filterMinDiff) {
+      return { error: `Difficulty ${difficulty} below minimum at index ${i}` };
+    }
+    if (filterMaxDiff !== null && Number.isFinite(filterMaxDiff) && diffNameToRank(difficulty) > filterMaxDiff) {
+      return { error: `Difficulty ${difficulty} above maximum at index ${i}` };
+    }
 
     const rawScore = Number(s.score);
     if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 15000000) {
@@ -282,17 +581,24 @@ function validateAndNormalizePayload(body) {
     const stars = Math.round(rawStars * 100) / 100;
     const stepBand = Math.max(0, Math.min(30, Math.floor(Number(s.step_band) || 0)));
 
-    if (mode === 'stepup') {
-      const expectedStep = i + 1;
-      if (stepBand !== expectedStep) {
-        return { error: `Invalid step_band progression at index ${i} (expected ${expectedStep}, got ${stepBand})` };
+    if (ruleType === 'stepup') {
+      const stepDef = steps[i];
+      const expectedBand = Number(stepDef?.band) || i + 1;
+      if (stepBand !== expectedBand) {
+        return { error: `Invalid step_band progression at index ${i} (expected ${expectedBand}, got ${stepBand})` };
       }
-      if (expectedStep === 1) {
-        if (!(stars > 0 && stars < 2.02)) {
-          return { error: `Invalid StepUp step 1 stars (${stars})` };
+      const minStars = stepDef?.min_stars !== undefined && stepDef?.min_stars !== null ? Number(stepDef.min_stars) : 0;
+      const maxStars = stepDef?.max_stars !== undefined && stepDef?.max_stars !== null ? Number(stepDef.max_stars) : null;
+
+      if (minStars <= 0.05) {
+        if (!(stars > 0)) {
+          return { error: `Invalid step ${expectedBand} stars (${stars}; must be > 0)` };
         }
-      } else if (!(stars >= expectedStep - 0.02 && stars < expectedStep + 1.02)) {
-        return { error: `Invalid StepUp step ${expectedStep} stars (${stars})` };
+      } else if (stars < minStars - starTolerance) {
+        return { error: `Invalid step ${expectedBand} stars (${stars}; minimum ${minStars})` };
+      }
+      if (maxStars !== null && Number.isFinite(maxStars) && stars >= maxStars + starTolerance) {
+        return { error: `Invalid step ${expectedBand} stars (${stars}; must be < ${maxStars})` };
       }
     }
 
@@ -312,11 +618,24 @@ function validateAndNormalizePayload(body) {
     });
   }
 
-  if (endReason === 'complete' && (mode !== 'stepup' || clearedCount !== 14 || songs.length !== 14)) {
-    return { error: 'end_reason=complete requires 14 cleared songs in stepup mode' };
+  if (endReason === 'complete') {
+    if (ruleType === 'stepup') {
+      if (clearedCount !== steps.length || songs.length !== steps.length) {
+        return { error: `end_reason=complete requires ${steps.length} cleared songs in ${mode}` };
+      }
+    } else if (ruleType === 'filter' && cfg.complete_on_max_songs) {
+      if (clearedCount !== maxSongs || songs.length !== maxSongs) {
+        return { error: `end_reason=complete requires ${maxSongs} cleared songs in ${mode}` };
+      }
+    } else if (!cfg.allow_complete) {
+      return { error: `end_reason=complete is not allowed for mode ${mode}` };
+    }
   }
 
-  const minSecondsPerCleared = mode === 'stepup' ? 20 : 8;
+  const defaultMinSec = ruleType === 'stepup' ? 20 : 8;
+  const minSecondsPerCleared = Number.isFinite(Number(cfg.min_seconds_per_cleared))
+    ? Math.max(0, Number(cfg.min_seconds_per_cleared))
+    : defaultMinSec;
   if (totalPlaySeconds < clearedCount * minSecondsPerCleared) {
     return { error: 'total_play_seconds too short for cleared_count' };
   }
@@ -326,6 +645,7 @@ function validateAndNormalizePayload(body) {
       playerId,
       platformUserName,
       mode,
+      ruleVersion: Number(ranking?.rule_version) || 1,
       playedAt,
       totalPlaySeconds,
       endReason,
@@ -338,7 +658,414 @@ function validateAndNormalizePayload(body) {
   };
 }
 
-async function handleSubmitRun(request, env) {
+function roundStars2(val) {
+  return Math.round(Number(val) * 100) / 100;
+}
+
+function buildBlCatalogLookupMap(items) {
+  const map = new Map();
+  if (!Array.isArray(items)) return map;
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i];
+    if (!Array.isArray(entry) || entry.length < 4) continue;
+    const hash = String(entry[0] || '').toUpperCase();
+    const diff = normalizeDiffName(entry[1]);
+    const charName = normalizeCharacteristic(entry[2]);
+    const stars = roundStars2(entry[3]);
+    if (/^[0-9A-F]{40}$/.test(hash) && Number.isFinite(stars) && stars > 0) {
+      map.set(`${hash}|${charName}|${diff}`, stars);
+    }
+  }
+  return map;
+}
+
+async function fetchBeatLeaderRankedPage(page, count = BL_CATALOG_PAGE_SIZE) {
+  const url = `https://api.beatleader.xyz/maps?type=ranked&count=${encodeURIComponent(count)}&page=${encodeURIComponent(page)}&sortBy=timestamp&order=asc`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': `BeatWanko-Leaderboard/${API_VERSION} (+https://github.com/wacky-arch/BeatWanko)`,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`BeatLeader API HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    if (!data || !Array.isArray(data.data) || !data.metadata) {
+      throw new Error('BeatLeader API returned unexpected payload');
+    }
+    const entries = [];
+    for (const song of data.data) {
+      const hash = String(song?.hash || '').trim().toUpperCase();
+      if (!/^[0-9A-F]{40}$/.test(hash)) continue;
+      const diffs = Array.isArray(song?.difficulties) ? song.difficulties : [];
+      for (const d of diffs) {
+        if (Number(d?.status) !== 3) continue;
+        const rawStars = Number(d?.stars);
+        if (!Number.isFinite(rawStars) || rawStars <= 0) continue;
+        const diffName = normalizeDiffName(d?.difficultyName);
+        const charName = normalizeCharacteristic(d?.modeName);
+        const stars = roundStars2(rawStars);
+        if (stars > 0) {
+          entries.push([hash, diffName, charName, stars]);
+        }
+      }
+    }
+    const total = Number(data.metadata.total) || 0;
+    return {
+      rowsCount: data.data.length,
+      total,
+      entries,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function advanceCatalogRefreshStep(env, options = {}) {
+  const kv = env?.BL_CATALOG_KV;
+  if (!kv) {
+    return { ok: false, error: 'BL_CATALOG_KV binding is not configured' };
+  }
+  const nowMs = Date.now();
+  const forceReset = Boolean(options.forceReset);
+  try {
+    let staging = null;
+    if (!forceReset) {
+      const rawStaging = await kv.get(BL_CATALOG_STAGING_KEY);
+      if (rawStaging) {
+        try {
+          const parsed = JSON.parse(rawStaging);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            Number.isFinite(Number(parsed.started_at_ms)) &&
+            nowMs - Number(parsed.started_at_ms) < BL_CATALOG_STAGING_TTL_MS &&
+            Number.isInteger(parsed.next_page) &&
+            parsed.next_page >= 1 &&
+            parsed.entries &&
+            typeof parsed.entries === 'object'
+          ) {
+            staging = parsed;
+          }
+        } catch {
+          staging = null;
+        }
+      }
+    }
+
+    if (!staging) {
+      staging = {
+        started_at_ms: nowMs,
+        next_page: 1,
+        page_size: BL_CATALOG_PAGE_SIZE,
+        total_songs_reported: 0,
+        entries: {},
+      };
+    }
+
+    const page = staging.next_page;
+    const pageSize = Number(staging.page_size) || BL_CATALOG_PAGE_SIZE;
+    const fetched = await fetchBeatLeaderRankedPage(page, pageSize);
+    for (const [hash, diffName, charName, stars] of fetched.entries) {
+      staging.entries[`${hash}|${charName}|${diffName}`] = stars;
+    }
+    const total = fetched.total || staging.total_songs_reported || 0;
+    staging.total_songs_reported = total;
+    const pagesTotal = Math.max(1, Math.ceil(total / pageSize));
+    const accumulatedDiffs = Object.keys(staging.entries).length;
+
+    if (page < pagesTotal && fetched.rowsCount > 0) {
+      staging.next_page = page + 1;
+      await kv.put(BL_CATALOG_STAGING_KEY, JSON.stringify(staging), { expirationTtl: 3600 });
+      return {
+        ok: true,
+        completed: false,
+        page,
+        pages_total: pagesTotal,
+        next_page: staging.next_page,
+        total_songs_reported: total,
+        accumulated_diffs: accumulatedDiffs,
+      };
+    }
+
+    // Finalize snapshot
+    const songSet = new Set();
+    let standardCount = 0;
+    const items = [];
+    for (const [k, stars] of Object.entries(staging.entries)) {
+      const parts = k.split('|');
+      if (parts.length !== 3) continue;
+      const [hash, charName, diffName] = parts;
+      if (!/^[0-9A-F]{40}$/.test(hash) || !Number.isFinite(stars) || stars <= 0) continue;
+      songSet.add(hash);
+      if (charName === 'Standard') standardCount++;
+      items.push([hash, diffName, charName, roundStars2(stars)]);
+    }
+
+    const songCount = songSet.size;
+    const diffCount = items.length;
+    if (songCount < BL_CATALOG_MIN_SONGS || diffCount < BL_CATALOG_MIN_DIFFS) {
+      await kv.delete(BL_CATALOG_STAGING_KEY);
+      return {
+        ok: false,
+        completed: false,
+        error: `Sanity check failed (songs=${songCount}, diffs=${diffCount}); existing cache preserved`,
+      };
+    }
+
+    items.sort((a, b) => {
+      if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+      if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
+      return diffNameToRank(a[1]) - diffNameToRank(b[1]);
+    });
+
+    const fetchedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + BL_CATALOG_TTL_SECONDS * 1000).toISOString();
+    const snapshot = {
+      ok: true,
+      schema_version: 1,
+      source: 'beatleader',
+      fields: ['hash', 'difficulty', 'characteristic', 'stars'],
+      fetched_at: fetchedAt,
+      expires_at: expiresAt,
+      ttl_seconds: BL_CATALOG_TTL_SECONDS,
+      stale: false,
+      song_count: songCount,
+      difficulty_count: diffCount,
+      standard_difficulty_count: standardCount,
+      items,
+    };
+    const rawJson = JSON.stringify(snapshot);
+    await kv.put(BL_CATALOG_KV_KEY, rawJson);
+    await kv.delete(BL_CATALOG_STAGING_KEY);
+
+    _memBlCatalog = {
+      rawJson,
+      parsed: snapshot,
+      lookupMap: buildBlCatalogLookupMap(items),
+      expiresAtMs: nowMs + BL_CATALOG_TTL_SECONDS * 1000,
+      loadedAtMs: nowMs,
+    };
+
+    return {
+      ok: true,
+      completed: true,
+      page,
+      pages_total: pagesTotal,
+      song_count: songCount,
+      difficulty_count: diffCount,
+      standard_difficulty_count: standardCount,
+      fetched_at: fetchedAt,
+      expires_at: expiresAt,
+      bytes: rawJson.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      completed: false,
+      error: err?.message || 'Catalog refresh step failed',
+    };
+  }
+}
+
+function scheduleBackgroundCatalogRefresh(env, ctx, nowMs) {
+  if (!env?.BL_CATALOG_KV) return;
+  if (nowMs - _lastRefreshAttemptMs < BL_CATALOG_REFRESH_COOLDOWN_MS) return;
+  _lastRefreshAttemptMs = nowMs;
+  const p = advanceCatalogRefreshStep(env).catch(() => null);
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(p);
+  }
+}
+
+async function loadBlRankedCatalog(env, ctx, options = {}) {
+  const allowWarmStep = Boolean(options.allowWarmStep);
+  const nowMs = Date.now();
+
+  if (_memBlCatalog && nowMs - _memBlCatalog.loadedAtMs < BL_CATALOG_MEM_TTL_MS) {
+    const stale = nowMs >= _memBlCatalog.expiresAtMs;
+    if (stale) {
+      scheduleBackgroundCatalogRefresh(env, ctx, nowMs);
+    }
+    return { catalog: _memBlCatalog, stale };
+  }
+
+  const kv = env?.BL_CATALOG_KV;
+  if (!kv) {
+    return { catalog: null, stale: false, error: 'BL_CATALOG_KV binding is not configured' };
+  }
+
+  try {
+    const rawJson = await kv.get(BL_CATALOG_KV_KEY);
+    if (rawJson) {
+      const parsed = JSON.parse(rawJson);
+      if (parsed && parsed.ok && Array.isArray(parsed.items) && parsed.items.length > 0) {
+        const expiresAtMs = parseIsoMs(parsed.expires_at) ?? 0;
+        _memBlCatalog = {
+          rawJson,
+          parsed,
+          lookupMap: buildBlCatalogLookupMap(parsed.items),
+          expiresAtMs,
+          loadedAtMs: nowMs,
+        };
+        const stale = nowMs >= expiresAtMs;
+        if (stale) {
+          scheduleBackgroundCatalogRefresh(env, ctx, nowMs);
+        }
+        return { catalog: _memBlCatalog, stale };
+      }
+    }
+  } catch (err) {
+    // Fall through to unavailable / warm attempt without throwing
+    if (!allowWarmStep) {
+      return { catalog: null, stale: false, error: err?.message || 'Failed to read catalog from KV' };
+    }
+  }
+
+  if (allowWarmStep && nowMs - _lastRefreshAttemptMs >= BL_CATALOG_WARM_COOLDOWN_MS) {
+    _lastRefreshAttemptMs = nowMs;
+    const warm = await advanceCatalogRefreshStep(env);
+    if (warm.ok && warm.completed && _memBlCatalog) {
+      return { catalog: _memBlCatalog, stale: false, warming: warm };
+    }
+    return { catalog: null, stale: false, warming: warm, error: warm.ok ? 'catalog_warming' : warm.error };
+  }
+
+  return { catalog: null, stale: false, error: 'catalog_unavailable' };
+}
+
+function validateStepUpBlAgainstCatalog(run, ranking, catalog) {
+  if (!ranking || String(ranking.rule_type || '') !== 'stepup') {
+    return null;
+  }
+  const cfg = parseRuleConfig(ranking);
+  if (String(cfg.star_source || '').toLowerCase() !== 'beatleader') {
+    return null;
+  }
+  if (!catalog || !catalog.lookupMap) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        saved: false,
+        reason: 'catalog_unavailable',
+        error: 'BeatLeader Rankedカタログを取得できないため、BLステップアップの記録検証を実行できませんでした。時間をおいて再試行してください。',
+      },
+    };
+  }
+  const steps = Array.isArray(cfg.steps) ? cfg.steps : [];
+  const starTolerance = Number.isFinite(Number(cfg.star_tolerance)) ? Number(cfg.star_tolerance) : 0.02;
+
+  for (let i = 0; i < run.songs.length; i++) {
+    const s = run.songs[i];
+    const key = `${s.song_hash}|${s.characteristic}|${s.difficulty}`;
+    const catStars = catalog.lookupMap.get(key);
+    if (catStars === undefined) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          saved: false,
+          reason: 'unranked_difficulty',
+          error: `Song at index ${i} (${s.song_name} [${s.characteristic}/${s.difficulty}]) is not BeatLeader Ranked`,
+        },
+      };
+    }
+    if (Math.abs(s.stars - catStars) > starTolerance + 1e-6) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          saved: false,
+          reason: 'star_mismatch',
+          error: `Song at index ${i} stars mismatch (declared ${s.stars}, catalog ${catStars})`,
+        },
+      };
+    }
+    const stepDef = steps[i];
+    if (stepDef) {
+      const expectedBand = Number(stepDef.band) || i + 1;
+      const minStars = stepDef.min_stars !== undefined && stepDef.min_stars !== null ? Number(stepDef.min_stars) : 0;
+      const maxStars = stepDef.max_stars !== undefined && stepDef.max_stars !== null ? Number(stepDef.max_stars) : null;
+      if (minStars <= 0.05) {
+        if (!(catStars > 0)) {
+          return {
+            status: 400,
+            body: {
+              ok: false,
+              saved: false,
+              reason: 'catalog_band_mismatch',
+              error: `Song at index ${i} catalog stars (${catStars}) out of step ${expectedBand} band`,
+            },
+          };
+        }
+      } else if (catStars < minStars - starTolerance) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            saved: false,
+            reason: 'catalog_band_mismatch',
+            error: `Song at index ${i} catalog stars (${catStars}) below step ${expectedBand} minimum (${minStars})`,
+          },
+        };
+      }
+      if (maxStars !== null && Number.isFinite(maxStars) && catStars >= maxStars + starTolerance) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            saved: false,
+            reason: 'catalog_band_mismatch',
+            error: `Song at index ${i} catalog stars (${catStars}) above step ${expectedBand} maximum (${maxStars})`,
+          },
+        };
+      }
+    }
+  }
+  return null;
+}
+
+async function handleGetBlRankedCatalog(env, ctx) {
+  const loaded = await loadBlRankedCatalog(env, ctx, { allowWarmStep: true });
+  if (!loaded.catalog) {
+    return jsonResponse(
+      {
+        ok: false,
+        reason: 'catalog_unavailable',
+        warming: loaded.warming || null,
+        error: 'BeatLeader Rankedカタログを現在取得できません',
+      },
+      503
+    );
+  }
+  const bodyJson = loaded.stale
+    ? loaded.catalog.rawJson.replace('"stale":false,', '"stale":true,')
+    : loaded.catalog.rawJson;
+  return new Response(bodyJson, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      'X-Catalog-Stale': loaded.stale ? 'true' : 'false',
+      'X-Catalog-Count': String(loaded.catalog.parsed?.difficulty_count || 0),
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+async function handleAdminRefreshBlCatalog(url, env) {
+  const forceReset = url.searchParams.get('reset') === '1' || url.searchParams.get('reset') === 'true';
+  const result = await advanceCatalogRefreshStep(env, { forceReset });
+  return jsonResponse(result, result.ok ? 200 : 500);
+}
+
+async function handleSubmitRun(request, env, ctx) {
   let body;
   try {
     body = await request.json();
@@ -346,11 +1073,38 @@ async function handleSubmitRun(request, env) {
     return jsonResponse({ ok: false, error: 'Malformed JSON body' }, 400);
   }
 
-  const validated = validateAndNormalizePayload(body);
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+  }
+
+  const mode = String(body.mode || '').trim();
+  const ranking = await getRankingBySlug(env, mode);
+  if (!ranking) {
+    return jsonResponse({ ok: false, error: 'Invalid mode' }, 400);
+  }
+
+  // Lifecycle, period, and min_mod_version gates BEFORE any DB writes
+  const rejection = evaluateSubmissionWindow(ranking, body, Date.now());
+  if (rejection) {
+    return jsonResponse(rejection, 200);
+  }
+
+  const validated = validateAndNormalizePayload(body, ranking);
   if (validated.error) {
     return jsonResponse({ ok: false, error: validated.error }, 400);
   }
   const run = validated.data;
+
+  // Authoritative BeatLeader Ranked catalog validation for stepup_bl (fail-closed)
+  const rankingCfg = parseRuleConfig(ranking);
+  if (String(ranking.rule_type || '') === 'stepup' && String(rankingCfg.star_source || '').toLowerCase() === 'beatleader') {
+    const loadedCatalog = await loadBlRankedCatalog(env, ctx, { allowWarmStep: false });
+    const catalogError = validateStepUpBlAgainstCatalog(run, ranking, loadedCatalog.catalog);
+    if (catalogError) {
+      return jsonResponse(catalogError.body, catalogError.status);
+    }
+  }
+
   const ipHash = await computeIpHash(request, env);
 
   // Best-effort cleanup of stale rate-limit windows
@@ -487,8 +1241,8 @@ async function handleSubmitRun(request, env) {
   }
 
   const inserted = await env.DB.prepare(`
-    INSERT INTO runs (player_id, mode, played_at, total_play_seconds, end_reason, cleared_count, total_score, mod_version, game_version, hidden, submit_ip_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    INSERT INTO runs (player_id, mode, played_at, total_play_seconds, end_reason, cleared_count, total_score, mod_version, game_version, hidden, submit_ip_hash, rule_version)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
     RETURNING id
   `)
     .bind(
@@ -501,7 +1255,8 @@ async function handleSubmitRun(request, env) {
       run.totalScore,
       run.modVersion,
       run.gameVersion,
-      ipHash
+      ipHash,
+      run.ruleVersion
     )
     .first();
 
@@ -543,13 +1298,99 @@ async function handleSubmitRun(request, env) {
   });
 }
 
+async function handleGetRankings(env) {
+  const nowMs = Date.now();
+  const rowsRes = await env.DB.prepare(
+    "SELECT * FROM rankings WHERE status NOT IN ('draft', 'hidden') ORDER BY sort_order ASC, slug ASC"
+  ).all();
+  const rows = rowsRes.results || [];
+
+  const countsRes = await env.DB.prepare(`
+    SELECT
+      r.mode,
+      COUNT(DISTINCT r.player_id) AS player_count,
+      COUNT(*) AS run_count
+    FROM runs r
+    WHERE COALESCE(r.hidden, 0) = 0
+      AND r.player_id NOT IN (SELECT player_id FROM banned_players)
+    GROUP BY r.mode
+  `).all();
+
+  const topRes = await env.DB.prepare(`
+    WITH best_per_player AS (
+      SELECT
+        r.mode,
+        r.player_id,
+        r.cleared_count,
+        r.total_score,
+        r.played_at,
+        ROW_NUMBER() OVER (
+          PARTITION BY r.mode, r.player_id
+          ORDER BY r.cleared_count DESC, r.total_score DESC, r.played_at ASC
+        ) AS prn
+      FROM runs r
+      WHERE COALESCE(r.hidden, 0) = 0
+        AND r.player_id NOT IN (SELECT player_id FROM banned_players)
+    ),
+    ranked AS (
+      SELECT
+        b.mode,
+        b.cleared_count,
+        b.total_score,
+        p.display_name,
+        ROW_NUMBER() OVER (
+          PARTITION BY b.mode
+          ORDER BY b.cleared_count DESC, b.total_score DESC, b.played_at ASC
+        ) AS rn
+      FROM best_per_player b
+      JOIN players p ON p.player_id = b.player_id
+      WHERE b.prn = 1
+    )
+    SELECT mode, display_name, cleared_count, total_score
+    FROM ranked
+    WHERE rn = 1
+  `).all();
+
+  const statsMap = new Map();
+  for (const c of countsRes.results || []) {
+    statsMap.set(c.mode, {
+      player_count: Number(c.player_count) || 0,
+      run_count: Number(c.run_count) || 0,
+      top_entry: null,
+    });
+  }
+  for (const t of topRes.results || []) {
+    const entry = statsMap.get(t.mode) || { player_count: 0, run_count: 0, top_entry: null };
+    entry.top_entry = {
+      display_name: t.display_name,
+      cleared_count: Number(t.cleared_count) || 0,
+      total_score: Number(t.total_score) || 0,
+    };
+    statsMap.set(t.mode, entry);
+  }
+
+  const rankings = rows.map((row) =>
+    formatRankingForApi(row, statsMap.get(row.slug) || { player_count: 0, run_count: 0, top_entry: null }, nowMs)
+  );
+
+  return jsonResponse({
+    ok: true,
+    server_time: new Date(nowMs).toISOString(),
+    rankings,
+  });
+}
+
 async function handleGetLeaderboard(url, env) {
   const mode = String(url.searchParams.get('mode') || 'unconditional').trim();
-  if (!VALID_MODES.has(mode)) {
+  const ranking = await getRankingBySlug(env, mode);
+  if (!ranking) {
     return jsonResponse({ ok: false, error: 'Invalid mode' }, 400);
   }
-  const limit = Math.max(1, Math.min(200, Math.floor(Number(url.searchParams.get('limit')) || 100)));
+  if (ranking.status === 'draft' || ranking.status === 'hidden') {
+    return jsonResponse({ ok: false, error: 'Ranking not found' }, 404);
+  }
 
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(url.searchParams.get('limit')) || 100)));
   const res = await env.DB.prepare(`
     WITH scoped AS (
       SELECT
@@ -593,10 +1434,17 @@ async function handleGetLeaderboard(url, env) {
     ...row,
   }));
 
+  const nowMs = Date.now();
+  const formattedRanking = formatRankingForApi(ranking, null, nowMs);
+
   return jsonResponse({
     ok: true,
     mode,
-    mode_label: MODE_LABELS[mode] || mode,
+    mode_label: ranking.title,
+    frozen: formattedRanking.effective_status === 'frozen' || formattedRanking.effective_status === 'ended',
+    effective_status: formattedRanking.effective_status,
+    is_archived: formattedRanking.is_archived,
+    ranking: formattedRanking,
     total_players: entries.length,
     entries,
   });
@@ -611,12 +1459,15 @@ async function handleGetRunDetail(runId, env) {
   const run = await env.DB.prepare(`
     SELECT
       r.id, r.player_id, r.mode, r.played_at, r.total_play_seconds, r.end_reason, r.cleared_count, r.total_score, r.mod_version, r.game_version, r.created_at,
+      COALESCE(r.rule_version, 1) AS rule_version,
+      COALESCE(rk.title, r.mode) AS mode_label,
       p.display_name,
       p.avatar_url,
       p.profile_source,
       p.profile_url
     FROM runs r
     JOIN players p ON p.player_id = r.player_id
+    LEFT JOIN rankings rk ON rk.slug = r.mode
     WHERE r.id = ?
       AND COALESCE(r.hidden, 0) = 0
       AND r.player_id NOT IN (SELECT player_id FROM banned_players)
@@ -663,22 +1514,29 @@ async function handleGetPlayerRuns(playerId, url, env) {
     return jsonResponse({ ok: false, error: 'Player not found' }, 404);
   }
 
-  const sql = VALID_MODES.has(mode)
-    ? `SELECT r.id, r.player_id, r.mode, r.played_at, r.total_play_seconds, r.end_reason, r.cleared_count, r.total_score, r.mod_version, r.game_version, r.created_at,
-       (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = r.id) AS total_songs_count
-       FROM runs r WHERE r.player_id = ? AND r.mode = ? AND COALESCE(r.hidden, 0) = 0 ORDER BY r.cleared_count DESC, r.total_score DESC, r.played_at DESC LIMIT ?`
-    : `SELECT r.id, r.player_id, r.mode, r.played_at, r.total_play_seconds, r.end_reason, r.cleared_count, r.total_score, r.mod_version, r.game_version, r.created_at,
-       (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = r.id) AS total_songs_count
-       FROM runs r WHERE r.player_id = ? AND COALESCE(r.hidden, 0) = 0 ORDER BY r.played_at DESC LIMIT ?`;
+  const modeRanking = mode ? await getRankingBySlug(env, mode) : null;
+  const filterByMode = Boolean(modeRanking);
 
-  const runsRes = VALID_MODES.has(mode)
+  const sql = filterByMode
+    ? `SELECT r.id, r.player_id, r.mode, COALESCE(rk.title, r.mode) AS mode_label, r.played_at, r.total_play_seconds, r.end_reason, r.cleared_count, r.total_score, r.mod_version, r.game_version, r.created_at,
+       (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = r.id) AS total_songs_count
+       FROM runs r LEFT JOIN rankings rk ON rk.slug = r.mode
+       WHERE r.player_id = ? AND r.mode = ? AND COALESCE(r.hidden, 0) = 0
+       ORDER BY r.cleared_count DESC, r.total_score DESC, r.played_at DESC LIMIT ?`
+    : `SELECT r.id, r.player_id, r.mode, COALESCE(rk.title, r.mode) AS mode_label, r.played_at, r.total_play_seconds, r.end_reason, r.cleared_count, r.total_score, r.mod_version, r.game_version, r.created_at,
+       (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = r.id) AS total_songs_count
+       FROM runs r LEFT JOIN rankings rk ON rk.slug = r.mode
+       WHERE r.player_id = ? AND COALESCE(r.hidden, 0) = 0
+       ORDER BY r.played_at DESC LIMIT ?`;
+
+  const runsRes = filterByMode
     ? await env.DB.prepare(sql).bind(pid, mode, limit).all()
     : await env.DB.prepare(sql).bind(pid, limit).all();
 
   return jsonResponse({
     ok: true,
     player,
-    mode: VALID_MODES.has(mode) ? mode : 'all',
+    mode: filterByMode ? mode : 'all',
     runs: runsRes.results || [],
   });
 }
@@ -690,9 +1548,10 @@ async function handleGetRunPlaylist(runId, env) {
   }
 
   const run = await env.DB.prepare(`
-    SELECT r.id, r.mode, r.played_at, r.cleared_count, r.total_score, p.display_name
+    SELECT r.id, r.mode, r.played_at, r.cleared_count, r.total_score, p.display_name, COALESCE(rk.title, r.mode) AS mode_label
     FROM runs r
     JOIN players p ON p.player_id = r.player_id
+    LEFT JOIN rankings rk ON rk.slug = r.mode
     WHERE r.id = ?
       AND COALESCE(r.hidden, 0) = 0
       AND r.player_id NOT IN (SELECT player_id FROM banned_players)
@@ -728,7 +1587,7 @@ async function handleGetRunPlaylist(runId, env) {
     });
   }
 
-  const modeLabel = MODE_LABELS[run.mode] || run.mode;
+  const modeLabel = run.mode_label || run.mode;
   const playlist = {
     playlistTitle: `BeatWanko [${modeLabel}] - ${run.display_name} (${run.cleared_count}杯)`,
     playlistAuthor: 'BeatWanko Leaderboard',
@@ -748,6 +1607,322 @@ async function handleGetRunPlaylist(runId, env) {
   });
 }
 
+function validateRuleConfigJson(ruleType, rawConfig) {
+  let obj;
+  if (rawConfig === undefined) {
+    obj = {};
+  } else if (typeof rawConfig === 'string') {
+    try {
+      obj = JSON.parse(rawConfig);
+    } catch {
+      return { error: 'rule_config_json must be valid JSON' };
+    }
+  } else if (typeof rawConfig === 'object' && rawConfig !== null && !Array.isArray(rawConfig)) {
+    obj = rawConfig;
+  } else {
+    return { error: 'rule_config must be a JSON object' };
+  }
+
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { error: 'rule_config must be a JSON object' };
+  }
+
+  if (ruleType === 'stepup') {
+    if (!Array.isArray(obj.steps) || obj.steps.length === 0) {
+      return { error: 'rule_config.steps must be a non-empty array for rule_type=stepup' };
+    }
+    for (let i = 0; i < obj.steps.length; i++) {
+      const step = obj.steps[i];
+      if (!step || typeof step !== 'object') {
+        return { error: `Invalid step definition at index ${i}` };
+      }
+      const band = Number(step.band);
+      if (!Number.isFinite(band) || band <= 0) {
+        return { error: `step.band must be a positive number at index ${i}` };
+      }
+      if (step.min_stars !== undefined && step.min_stars !== null && !Number.isFinite(Number(step.min_stars))) {
+        return { error: `step.min_stars must be numeric at index ${i}` };
+      }
+      if (step.max_stars !== undefined && step.max_stars !== null && !Number.isFinite(Number(step.max_stars))) {
+        return { error: `step.max_stars must be numeric or null at index ${i}` };
+      }
+    }
+  }
+
+  return { json: JSON.stringify(obj), obj };
+}
+
+function normalizeOptionalIso(value, fieldName) {
+  if (value === undefined) return { omitted: true };
+  if (value === null || String(value).trim() === '') return { value: null };
+  const ms = Date.parse(String(value).trim());
+  if (!Number.isFinite(ms)) return { error: `${fieldName} must be a valid ISO 8601 date string or null` };
+  return { value: new Date(ms).toISOString() };
+}
+
+async function handleAdminListRankings(env) {
+  const nowMs = Date.now();
+  const rowsRes = await env.DB.prepare('SELECT * FROM rankings ORDER BY sort_order ASC, slug ASC').all();
+  return jsonResponse({
+    ok: true,
+    server_time: new Date(nowMs).toISOString(),
+    rankings: (rowsRes.results || []).map((row) => formatRankingForApi(row, null, nowMs)),
+  });
+}
+
+async function handleAdminCreateRanking(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+  }
+
+  const slug = String(body.slug || '').trim();
+  if (!SLUG_REGEX.test(slug)) {
+    return jsonResponse({ ok: false, error: 'Invalid slug (2-64 chars: a-z, 0-9, -, _)' }, 400);
+  }
+  const existing = await getRankingBySlug(env, slug);
+  if (existing) {
+    return jsonResponse({ ok: false, error: `Ranking '${slug}' already exists` }, 409);
+  }
+
+  const title = String(body.title || '').trim().slice(0, 100);
+  if (!title) {
+    return jsonResponse({ ok: false, error: 'title is required' }, 400);
+  }
+  const shortTitle = String(body.short_title || title).trim().slice(0, 40);
+  const icon = String(body.icon || '🏆').trim().slice(0, 16) || '🏆';
+  const modIcon = String(body.mod_icon || '★').trim().slice(0, 16) || '★';
+  const description = String(body.description || '').trim().slice(0, 500);
+  const category = String(body.category || 'limited').trim();
+  if (!VALID_CATEGORIES.has(category)) {
+    return jsonResponse({ ok: false, error: 'Invalid category (permanent|limited)' }, 400);
+  }
+  const status = String(body.status || 'draft').trim();
+  if (!VALID_STATUSES.has(status)) {
+    return jsonResponse({ ok: false, error: 'Invalid status (draft|active|frozen|hidden)' }, 400);
+  }
+  const ruleType = String(body.rule_type || '').trim();
+  if (!VALID_RULE_TYPES.has(ruleType)) {
+    return jsonResponse({ ok: false, error: 'Invalid rule_type (unconditional|stepup|filter)' }, 400);
+  }
+  const scorePolicy = String(body.score_policy || 'cups_then_score').trim();
+  if (!VALID_SCORE_POLICIES.has(scorePolicy)) {
+    return jsonResponse({ ok: false, error: 'Invalid score_policy (cups_then_score)' }, 400);
+  }
+
+  const starts = normalizeOptionalIso(body.starts_at, 'starts_at');
+  if (starts.error) return jsonResponse({ ok: false, error: starts.error }, 400);
+  const ends = normalizeOptionalIso(body.ends_at, 'ends_at');
+  if (ends.error) return jsonResponse({ ok: false, error: ends.error }, 400);
+  const startsAt = starts.omitted ? null : starts.value;
+  const endsAt = ends.omitted ? null : ends.value;
+  if (startsAt && endsAt && Date.parse(startsAt) >= Date.parse(endsAt)) {
+    return jsonResponse({ ok: false, error: 'starts_at must be earlier than ends_at' }, 400);
+  }
+
+  const rawGrace = body.submit_grace_seconds !== undefined ? Number(body.submit_grace_seconds) : DEFAULT_SUBMIT_GRACE_SECONDS;
+  if (!Number.isFinite(rawGrace) || rawGrace < 0 || rawGrace > 86400) {
+    return jsonResponse({ ok: false, error: 'submit_grace_seconds must be between 0 and 86400' }, 400);
+  }
+  const submitGraceSeconds = Math.floor(rawGrace);
+
+  const sortOrder = body.sort_order !== undefined ? Math.floor(Number(body.sort_order) || 100) : 100;
+  const ruleVersion = body.rule_version !== undefined ? Math.max(1, Math.floor(Number(body.rule_version) || 1)) : 1;
+  const minModVersion = String(body.min_mod_version || '1.2.2').trim().slice(0, 24);
+  const frozenReason = String(body.frozen_reason || '').trim().slice(0, 300);
+
+  const rawRuleConfig = body.rule_config !== undefined ? body.rule_config : body.rule_config_json;
+  const validatedCfg = validateRuleConfigJson(ruleType, rawRuleConfig);
+  if (validatedCfg.error) {
+    return jsonResponse({ ok: false, error: validatedCfg.error }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  await env.DB.prepare(`
+    INSERT INTO rankings (
+      slug, title, short_title, icon, mod_icon, description,
+      category, status, rule_type, rule_version, rule_config_json,
+      score_policy, starts_at, ends_at, submit_grace_seconds,
+      sort_order, min_mod_version, frozen_reason, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+    .bind(
+      slug,
+      title,
+      shortTitle,
+      icon,
+      modIcon,
+      description,
+      category,
+      status,
+      ruleType,
+      ruleVersion,
+      validatedCfg.json,
+      scorePolicy,
+      startsAt,
+      endsAt,
+      submitGraceSeconds,
+      sortOrder,
+      minModVersion,
+      frozenReason,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  const created = await getRankingBySlug(env, slug);
+  return jsonResponse({ ok: true, ranking: formatRankingForApi(created) }, 201);
+}
+
+async function handleAdminPatchRanking(slug, request, env) {
+  const targetSlug = String(slug || '').trim();
+  const existing = await getRankingBySlug(env, targetSlug);
+  if (!existing) {
+    return jsonResponse({ ok: false, error: 'Ranking not found' }, 404);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+  }
+
+  const updates = [];
+  const params = [];
+
+  if (body.title !== undefined) {
+    const title = String(body.title || '').trim().slice(0, 100);
+    if (!title) return jsonResponse({ ok: false, error: 'title cannot be empty' }, 400);
+    updates.push('title = ?');
+    params.push(title);
+  }
+  if (body.short_title !== undefined) {
+    updates.push('short_title = ?');
+    params.push(String(body.short_title || '').trim().slice(0, 40));
+  }
+  if (body.icon !== undefined) {
+    updates.push('icon = ?');
+    params.push(String(body.icon || '').trim().slice(0, 16) || '🏆');
+  }
+  if (body.mod_icon !== undefined) {
+    updates.push('mod_icon = ?');
+    params.push(String(body.mod_icon || '').trim().slice(0, 16) || '★');
+  }
+  if (body.description !== undefined) {
+    updates.push('description = ?');
+    params.push(String(body.description || '').trim().slice(0, 500));
+  }
+  if (body.category !== undefined) {
+    const category = String(body.category || '').trim();
+    if (!VALID_CATEGORIES.has(category)) {
+      return jsonResponse({ ok: false, error: 'Invalid category (permanent|limited)' }, 400);
+    }
+    updates.push('category = ?');
+    params.push(category);
+  }
+  if (body.status !== undefined) {
+    const status = String(body.status || '').trim();
+    if (!VALID_STATUSES.has(status)) {
+      return jsonResponse({ ok: false, error: 'Invalid status (draft|active|frozen|hidden)' }, 400);
+    }
+    updates.push('status = ?');
+    params.push(status);
+  }
+  let nextRuleType = existing.rule_type;
+  if (body.rule_type !== undefined) {
+    const ruleType = String(body.rule_type || '').trim();
+    if (!VALID_RULE_TYPES.has(ruleType)) {
+      return jsonResponse({ ok: false, error: 'Invalid rule_type (unconditional|stepup|filter)' }, 400);
+    }
+    nextRuleType = ruleType;
+    updates.push('rule_type = ?');
+    params.push(ruleType);
+  }
+  if (body.score_policy !== undefined) {
+    const scorePolicy = String(body.score_policy || '').trim();
+    if (!VALID_SCORE_POLICIES.has(scorePolicy)) {
+      return jsonResponse({ ok: false, error: 'Invalid score_policy (cups_then_score)' }, 400);
+    }
+    updates.push('score_policy = ?');
+    params.push(scorePolicy);
+  }
+  if (body.rule_version !== undefined) {
+    updates.push('rule_version = ?');
+    params.push(Math.max(1, Math.floor(Number(body.rule_version) || 1)));
+  }
+
+  let nextStartsAt = existing.starts_at;
+  let nextEndsAt = existing.ends_at;
+  if (body.starts_at !== undefined) {
+    const starts = normalizeOptionalIso(body.starts_at, 'starts_at');
+    if (starts.error) return jsonResponse({ ok: false, error: starts.error }, 400);
+    nextStartsAt = starts.value;
+    updates.push('starts_at = ?');
+    params.push(nextStartsAt);
+  }
+  if (body.ends_at !== undefined) {
+    const ends = normalizeOptionalIso(body.ends_at, 'ends_at');
+    if (ends.error) return jsonResponse({ ok: false, error: ends.error }, 400);
+    nextEndsAt = ends.value;
+    updates.push('ends_at = ?');
+    params.push(nextEndsAt);
+  }
+  if (nextStartsAt && nextEndsAt && Date.parse(nextStartsAt) >= Date.parse(nextEndsAt)) {
+    return jsonResponse({ ok: false, error: 'starts_at must be earlier than ends_at' }, 400);
+  }
+
+  if (body.submit_grace_seconds !== undefined) {
+    const rawGrace = Number(body.submit_grace_seconds);
+    if (!Number.isFinite(rawGrace) || rawGrace < 0 || rawGrace > 86400) {
+      return jsonResponse({ ok: false, error: 'submit_grace_seconds must be between 0 and 86400' }, 400);
+    }
+    updates.push('submit_grace_seconds = ?');
+    params.push(Math.floor(rawGrace));
+  }
+  if (body.sort_order !== undefined) {
+    updates.push('sort_order = ?');
+    params.push(Math.floor(Number(body.sort_order) || 100));
+  }
+  if (body.min_mod_version !== undefined) {
+    updates.push('min_mod_version = ?');
+    params.push(String(body.min_mod_version || '').trim().slice(0, 24));
+  }
+  if (body.frozen_reason !== undefined) {
+    updates.push('frozen_reason = ?');
+    params.push(String(body.frozen_reason || '').trim().slice(0, 300));
+  }
+  if (body.rule_config !== undefined || body.rule_config_json !== undefined) {
+    const rawRuleConfig = body.rule_config !== undefined ? body.rule_config : body.rule_config_json;
+    const validatedCfg = validateRuleConfigJson(nextRuleType, rawRuleConfig);
+    if (validatedCfg.error) {
+      return jsonResponse({ ok: false, error: validatedCfg.error }, 400);
+    }
+    updates.push('rule_config_json = ?');
+    params.push(validatedCfg.json);
+  }
+
+  if (updates.length === 0) {
+    return jsonResponse({ ok: false, error: 'No fields to update' }, 400);
+  }
+
+  updates.push('updated_at = ?');
+  params.push(new Date().toISOString());
+  params.push(targetSlug);
+
+  await env.DB.prepare(`UPDATE rankings SET ${updates.join(', ')} WHERE slug = ?`).bind(...params).run();
+  const updated = await getRankingBySlug(env, targetSlug);
+  return jsonResponse({ ok: true, ranking: formatRankingForApi(updated) });
+}
+
 async function handleAdminSummary(env) {
   const runsRes = await env.DB.prepare(`
     SELECT r.id, r.player_id, p.display_name, r.mode, r.cleared_count, r.total_score, r.total_play_seconds, r.end_reason, COALESCE(r.hidden, 0) AS hidden, r.played_at
@@ -758,8 +1933,10 @@ async function handleAdminSummary(env) {
   `).all();
   const bannedPlayersRes = await env.DB.prepare('SELECT player_id, reason, shadowban, created_at FROM banned_players ORDER BY created_at DESC').all();
   const bannedIpsRes = await env.DB.prepare('SELECT ip_hash, reason, created_at FROM banned_ips ORDER BY created_at DESC').all();
+  const rankingsRes = await env.DB.prepare('SELECT slug, title, category, status, rule_type, starts_at, ends_at, sort_order FROM rankings ORDER BY sort_order ASC, slug ASC').all();
   return jsonResponse({
     ok: true,
+    rankings: rankingsRes.results || [],
     recent_runs: runsRes.results || [],
     banned_players: bannedPlayersRes.results || [],
     banned_ips: bannedIpsRes.results || [],
@@ -871,7 +2048,7 @@ async function handleAdminBanIpFromRun(runId, request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -891,6 +2068,19 @@ export default {
         }
         if (request.method === 'GET' && path === '/api/admin/summary') {
           return await handleAdminSummary(env);
+        }
+        if (request.method === 'POST' && path === '/api/admin/bl-catalog/refresh') {
+          return await handleAdminRefreshBlCatalog(url, env);
+        }
+        if (request.method === 'GET' && path === '/api/admin/rankings') {
+          return await handleAdminListRankings(env);
+        }
+        if (request.method === 'POST' && path === '/api/admin/rankings') {
+          return await handleAdminCreateRanking(request, env);
+        }
+        const patchRankingMatch = path.match(/^\/api\/admin\/rankings\/([^/]+)$/);
+        if (request.method === 'PATCH' && patchRankingMatch) {
+          return await handleAdminPatchRanking(decodeURIComponent(patchRankingMatch[1]), request, env);
         }
         const delRunMatch = path.match(/^\/api\/admin\/runs\/(\d+)$/);
         if (request.method === 'DELETE' && delRunMatch) {
@@ -914,8 +2104,16 @@ export default {
         return jsonResponse({ ok: false, error: 'Admin endpoint not found' }, 404);
       }
 
+      if (request.method === 'GET' && (path === '/api/bl-ranked-catalog' || path === '/api/catalog/bl-ranked')) {
+        return await handleGetBlRankedCatalog(env, ctx);
+      }
+
+      if (request.method === 'GET' && path === '/api/rankings') {
+        return await handleGetRankings(env);
+      }
+
       if (request.method === 'POST' && path === '/api/runs') {
-        return await handleSubmitRun(request, env);
+        return await handleSubmitRun(request, env, ctx);
       }
 
       if (request.method === 'GET' && path === '/api/leaderboard') {
@@ -940,6 +2138,32 @@ export default {
       return jsonResponse({ ok: false, error: 'Not Found' }, 404);
     } catch (err) {
       return jsonResponse({ ok: false, error: err?.message || 'Internal Server Error' }, 500);
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    const kv = env?.BL_CATALOG_KV;
+    if (!kv) return;
+    const nowMs = Date.now();
+    try {
+      const staging = await kv.get(BL_CATALOG_STAGING_KEY);
+      if (staging) {
+        const res = await advanceCatalogRefreshStep(env);
+        console.log(JSON.stringify({ event: 'bl_catalog_cron_step', ...res }));
+        return;
+      }
+      const raw = await kv.get(BL_CATALOG_KV_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const expiresAtMs = parseIsoMs(parsed?.expires_at) ?? 0;
+        if (nowMs < expiresAtMs) {
+          return;
+        }
+      }
+      const res = await advanceCatalogRefreshStep(env);
+      console.log(JSON.stringify({ event: 'bl_catalog_cron_start', ...res }));
+    } catch (err) {
+      console.log(JSON.stringify({ event: 'bl_catalog_cron_error', error: err?.message || String(err) }));
     }
   },
 };

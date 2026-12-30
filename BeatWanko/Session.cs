@@ -302,13 +302,13 @@ internal static class Session
 						return;
 					}
 				}
-				if (cleared && ActiveMode == ChallengeMode.StepUp)
+				if (cleared && ActiveMode == ChallengeMode.StepUpBL)
 				{
 					int clearedCups = Entries.Count((HistoryEntry e) => e != null && e.Cleared);
-					if (clearedCups >= ChallengeModeExtensions.StepUpMaxStep)
+					if (clearedCups >= ChallengeModeExtensions.StepUpBLMaxStep)
 					{
-						Plugin.Log?.Info("[BeatWanko] StepUp 14 songs cleared — challenge completed!");
-						EndSession(showSummary: true, SessionEndReason.Completed, "🎉 SS⭐️ステップアップ 14曲完走おめでとうございます！");
+						Plugin.Log?.Info("[BeatWanko] StepUpBL 13 songs cleared — challenge completed!");
+						EndSession(showSummary: true, SessionEndReason.Completed, "🎉 ★ BLステップアップ 13曲完走おめでとうございます！");
 						return;
 					}
 				}
@@ -379,6 +379,11 @@ internal static class Session
 			{
 				Plugin.Log?.Warn("[BeatWanko] START ignored: bowl #1 is already being prepared.");
 			}
+			else if (mode == ChallengeMode.StepUp)
+			{
+				Plugin.Log?.Warn("[BeatWanko] START ignored: legacy SS StepUp is frozen.");
+				WankoUI.SetStartStatusText("SSステップアップは終了しました。★ BLステップアップをご利用ください");
+			}
 			else if ((mode.IsRanked() || mode == ChallengeMode.Preset) && !SongDetailsBridge.DataReady)
 			{
 				Plugin.Log?.Warn("[BeatWanko] START deferred: SongDetailsCache is not ready yet.");
@@ -405,7 +410,7 @@ internal static class Session
 	{
 		try
 		{
-			int stepBand = ((mode == ChallengeMode.StepUp) ? 1 : 0);
+			int stepBand = ((mode == ChallengeMode.StepUpBL) ? 1 : 0);
 			return SongSource.Draw(mode, triedHashes, stepBand, filter);
 		}
 		catch (Exception arg)
@@ -422,6 +427,41 @@ internal static class Session
 		{
 			CancellationToken token = cts.Token;
 			string modePrefix = $"[{mode.ShortBadge(presetName)}] ";
+			bool needsBlCatalog = (mode == ChallengeMode.StepUpBL) || (!mode.IsRanked() && BlRankedCatalog.FilterRequiresBlCatalog(filter));
+			if (needsBlCatalog)
+			{
+				if (BlRankedCatalog.NeedsRefresh)
+				{
+					SafeUi(delegate
+					{
+						WankoUI.SetStartStatusText(modePrefix + "BL Rankedカタログを取得中…");
+					});
+					Task<BlRankedCatalogFetchResult> catTask = BlRankedCatalog.EnsureLoadedAsync(token);
+					while (!catTask.IsCompleted && !token.IsCancellationRequested)
+					{
+						yield return null;
+					}
+					if (token.IsCancellationRequested)
+					{
+						Plugin.Log?.Info("[BeatWanko] Menu START preparation was cancelled during catalog fetch.");
+						yield break;
+					}
+				}
+				if (!BlRankedCatalog.IsLoaded)
+				{
+					string errReason = string.IsNullOrWhiteSpace(BlRankedCatalog.LastError)
+						? "サーバーまたは通信を確認してください"
+						: BlRankedCatalog.LastError;
+					Plugin.Log?.Warn($"[BeatWanko] Menu START blocked ({mode}): BL Ranked catalog unavailable ({errReason}). No SDC fallback.");
+					SafeUi(delegate
+					{
+						WankoUI.SetStartStatusText(
+							(mode == ChallengeMode.StepUpBL ? "BLステップアップを開始できません：" : modePrefix + "開始できません：")
+							+ "BL Rankedカタログ取得失敗（" + errReason + "）");
+					});
+					yield break;
+				}
+			}
 			DrawCandidate draw = null;
 			BeatmapLevel level = null;
 			BeatmapKey key = default(BeatmapKey);
@@ -459,7 +499,7 @@ internal static class Session
 					PlayedHashes.Add(draw.HashUpper);
 				}
 				Plugin.Log?.Info($"[BeatWanko] Menu START draw result ({mode}): '{draw.FormatWithMapper()}'.");
-				string stepTag = ((mode == ChallengeMode.StepUp) ? "[★0〜1台] " : string.Empty);
+				string stepTag = ((mode == ChallengeMode.StepUpBL) ? $"[{mode.FormatStepBandLabel(1)}] " : string.Empty);
 				SafeUi(delegate
 				{
 					WankoUI.SetStartStatusText(modePrefix + "1曲目：" + stepTag + draw.FormatWithMapper() + "（準備中…）");
@@ -917,8 +957,9 @@ internal static class Session
 					string merged = result.UserMessage;
 					if (reason == SessionEndReason.Fail || reason == SessionEndReason.Completed)
 					{
+						int maxStep = mode.GetStepUpMaxStep();
 						string baseNotice = (reason == SessionEndReason.Completed)
-							? "🎉 14曲完走おめでとうございます！"
+							? ((maxStep > 0) ? $"🎉 {maxStep}曲完走おめでとうございます！" : "🎉 完走おめでとうございます！")
 							: "Failしたためチャレンジ終了です";
 						merged = baseNotice + " ／ " + result.UserMessage;
 					}
@@ -1128,10 +1169,11 @@ internal static class Session
 	{
 		return mode switch
 		{
-			ChallengeMode.Unconditional => "☠️ 無条件ランキング（モディファイアOFF）",
+			ChallengeMode.Unconditional => "☠ 無条件ランキング（モディファイアOFF）",
+			ChallengeMode.StepUpBL => $"★ BLステップアップ {mode.FormatStepBandLabel(nextStep)} ({nextStep}/{ChallengeModeExtensions.StepUpBLMaxStep})",
 			ChallengeMode.StepUp => (nextStep == 1)
-				? $"⭐️ SSステップアップ ★0〜1台 (1/{ChallengeModeExtensions.StepUpMaxStep})"
-				: $"⭐️ SSステップアップ ★{nextStep}台 ({nextStep}/{ChallengeModeExtensions.StepUpMaxStep})",
+				? $"★ SSステップアップ ★0〜1台 (1/{ChallengeModeExtensions.StepUpMaxStep})"
+				: $"★ SSステップアップ ★{nextStep}台 ({nextStep}/{ChallengeModeExtensions.StepUpMaxStep})",
 			ChallengeMode.Endurance => "💪 耐久ランキング（NPS≦8 / ポーズ禁止）",
 			ChallengeMode.Preset => string.IsNullOrWhiteSpace(presetName) ? "🍜 プリセットチャレンジ" : ("🍜 " + presetName),
 			_ => "🍜 カスタムチャレンジ",
@@ -1151,7 +1193,7 @@ internal static class Session
 				EndSession(showSummary: true, SessionEndReason.DrawExhausted, "候補曲を用意できなかったため、チャレンジを終了しました");
 				yield break;
 			}
-			int nextStep = ((ActiveMode == ChallengeMode.StepUp) ? (Entries.Count((HistoryEntry e) => e != null && e.Cleared) + 1) : 0);
+			int nextStep = ((ActiveMode == ChallengeMode.StepUpBL) ? (Entries.Count((HistoryEntry e) => e != null && e.Cleared) + 1) : 0);
 			DrawCandidate draw = null;
 			try
 			{
@@ -1171,7 +1213,7 @@ internal static class Session
 				PlayedHashes.Add(draw.HashUpper);
 			}
 			string modeTitle = FormatPanelTitle(ActiveMode, nextStep, ActivePresetName);
-			string stepLabel = ((ActiveMode == ChallengeMode.StepUp) ? ((nextStep == 1) ? "[★0〜1台] " : $"[★{nextStep}台] ") : string.Empty);
+			string stepLabel = ((ActiveMode == ChallengeMode.StepUpBL) ? $"[{ActiveMode.FormatStepBandLabel(nextStep)}] " : string.Empty);
 			int clearedCups = Entries.Count((HistoryEntry e) => e != null && e.Cleared);
 			string cupsLine = ((ActiveMode == ChallengeMode.Unconditional || ActiveMode == ChallengeMode.Endurance) ? $"🍜 現在 {clearedCups}杯 完食！" : string.Empty);
 			string mapper = (!string.IsNullOrWhiteSpace(draw.MapperName) ? draw.MapperName : SongSource.GetLevelMapperName(draw.OwnedLevel));

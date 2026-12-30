@@ -1,7 +1,7 @@
 <bg id="settings-root">
   <vertical pref-width="112" pref-height="78" spacing="0.5" pad="0" child-control-height="true" child-expand-height="false" child-control-width="true" child-expand-width="false" child-align="UpperCenter">
     <horizontal pref-width="110" pref-height="4.6" vertical-fit="PreferredSize" child-align="MiddleCenter">
-      <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.2.0" font-size="4.2" align="Center" />
+      <text id="header-title" text="BeatWanko（わんこそばチャレンジ）v1.2.2" font-size="4.2" align="Center" />
     </horizontal>
     <horizontal id="start-status-row" pref-width="110" pref-height="3.8" vertical-fit="PreferredSize" child-align="MiddleCenter">
       <text id="start-status" text="" font-size="3.3" color="#FFE082" align="Center" overflow-mode="Ellipsis" word-wrapping="false" />
@@ -73,12 +73,12 @@
           <text text="─── オンラインランキング対象チャレンジ ───" font-size="3.7" color="#FFD875" align="Center" pref-width="104" pref-height="4.4" />
           <text text="※ 全モディファイアOFF固定・Noodle/Mapping Extensions除外固定・Failでチャレンジ終了" font-size="3.0" color="#CCCCCC" align="Center" pref-width="104" pref-height="4.0" />
           <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
-            <button text="☠️ 無条件ランキング" on-click="start-unconditional" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="フィルタ無しの完全ランダム（全モディファイアOFF・Fail終了）" />
+            <button text="☠ 無条件ランキング" on-click="start-unconditional" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="フィルタ無しの完全ランダム（全モディファイアOFF・Fail終了）" />
             <text text="全曲から完全ランダム。1曲でも多く完食しよう！" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
           </horizontal>
-          <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
-            <button text="⭐️ SSステップアップ" on-click="start-stepup" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="ScoreSaber ★0.00〜1.99（1曲目）〜★14台を順番に攻略（全モディファイアOFF・Failまたは14曲完走で終了）" />
-            <text text="ScoreSaber ★0〜1台から★14台まで14曲連続攻略！" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
+          <horizontal pref-width="102" pref-height="8.4" spacing="2" child-control-width="true" child-control-height="true" child-align="MiddleCenter" child-expand-width="false">
+            <button text="★ BLステップアップ" on-click="start-stepup-bl" pref-width="48" pref-height="8.2" font-size="3.7" pad="0" hover-hint="BeatLeader Ranked（Standard限定）★〜2台（1曲目）〜★14+の13曲を順番に攻略（全モディファイアOFF・Failまたは13曲完走で終了）" />
+            <text text="BeatLeader ★〜2台〜★14+ を13曲連続攻略（Standard限定）" font-size="3.0" color="#DDDDDD" align="MidlineLeft" pref-width="52" pref-height="8.0" />
           </horizontal>
           <horizontal pref-width="102" pref-height="8.4" spacing="2" child-align="MiddleCenter" child-expand-width="false">
             <button text="💪 耐久ランキング" on-click="start-endurance" pref-width="48" pref-height="8.2" font-size="3.7" hover-hint="NPS 8.0以下のみ・曲中ポーズ完全禁止（全モディファイアOFF・Fail終了）" />

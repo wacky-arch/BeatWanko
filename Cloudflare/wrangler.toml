@@ -7,3 +7,10 @@ binding = "DB"
 database_name = "beatwanko-db"
 database_id = "bd8e16e4-9fb2-4af5-aa50-1f9ba89c20fb"
 migrations_dir = "migrations"
+
+[[kv_namespaces]]
+binding = "BL_CATALOG_KV"
+id = "f4ded7ebbbf447c99933d5c67b188e83"
+
+[triggers]
+crons = ["*/5 * * * *"]

@@ -31,10 +31,12 @@ npx wrangler deploy
 確認：`https://beatwanko-api.<アカウント>.workers.dev/api/health` が `{ "ok": true }` を返せばOKです。
 
 ### 3. Pages（リーダーボード Web UI）デプロイ
+Cloudflare Pages の実プロジェクト名は `beatwanko` で、本番公開 URL `https://beatwanko.pages.dev`（`production_branch: main`）に紐づいています。
+
 `pages/config.js` の `API_BASE_URL` に上記 Worker URL を設定してからデプロイします：
 ```powershell
-npx wrangler pages project create beatwanko-board --production-branch main
-npx wrangler pages deploy pages --project-name beatwanko-board
+npx wrangler pages project create beatwanko --production-branch main
+npx wrangler pages deploy pages --project-name beatwanko
 ```
 
 ### 4. BeatWanko MOD 側の接続先設定

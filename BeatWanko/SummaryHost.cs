@@ -161,7 +161,8 @@ internal sealed class SummaryHost
 		{
 			if (TitleText != null)
 			{
-				if (summary.Mode == ChallengeMode.StepUp && summary.Cups >= ChallengeModeExtensions.StepUpMaxStep)
+				int stepMax = summary.Mode.GetStepUpMaxStep();
+				if (stepMax > 0 && summary.Cups >= stepMax)
 				{
 					TitleText.text = $"🏆 [{summary.Mode.ShortBadge()}] {summary.Cups}杯 完走！";
 				}
@@ -224,7 +225,8 @@ internal sealed class SummaryHost
 				}
 				if (row.Label != null && historyEntry != null)
 				{
-					string starTag = ((historyEntry.StepBand > 0) ? ((historyEntry.StepBand == 1) ? "[★0〜1] " : $"[★{historyEntry.StepBand}] ") : string.Empty);
+					string starLabel = ((historyEntry.StepBand > 0) ? summary.Mode.FormatStepBandLabel(historyEntry.StepBand) : string.Empty);
+					string starTag = (string.IsNullOrEmpty(starLabel) ? string.Empty : $"[{starLabel}] ");
 					string scoreTag = ((historyEntry.MultipliedScore > 0) ? $" {historyEntry.MultipliedScore:N0}pt" : string.Empty);
 					string failTag = (historyEntry.Cleared ? string.Empty : "（Fail）");
 					row.Label.text = $"{i + 1}. {starTag}{historyEntry.SongName} [{historyEntry.Difficulty}]{scoreTag} {historyEntry.AccuracyPercent:0.0}%{failTag}";

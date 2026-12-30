@@ -3,8 +3,8 @@
   "id": "BeatWanko",
   "name": "BeatWanko",
   "author": "wacky",
-  "version": "1.2.0",
-  "description": "わんこそば式エンドレスMOD：公式プリセット6種・カスタム詳細検索・マイプリセット＋オンラインランキング3モード。",
+  "version": "1.2.2",
+  "description": "わんこそば式エンドレスMOD：公式プリセット6種・カスタム詳細検索・マイプリセット、常設オンラインランキング（無条件／BLステップアップ／耐久、期間限定対応・SSステップアップはレガシー）。",
   "gameVersion": "1.40.8",
   "dependsOn": {
     "BSIPA": "^4.3.0"

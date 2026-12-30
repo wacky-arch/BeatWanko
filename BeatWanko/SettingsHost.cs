@@ -347,6 +347,7 @@ internal sealed class SettingsHost
 			{
 				_dataReadySubscribed = true;
 				SongDetailsBridge.OnDataReady += HandleSongDetailsReady;
+				BlRankedCatalog.OnCatalogReady += HandleSongDetailsReady;
 			}
 			if (HeaderTitleText != null)
 			{
@@ -2482,6 +2483,10 @@ internal sealed class SettingsHost
 		{
 			CustomCountText.text = "該当: 読込中…";
 		}
+		else if (_customCount == -2)
+		{
+			CustomCountText.text = "<color=#FFB74D>該当: BLカタログ未取得</color>";
+		}
 		else if (_customCount < 0)
 		{
 			CustomCountText.text = "該当: 集計中…";
@@ -2578,6 +2583,13 @@ internal sealed class SettingsHost
 	{
 		FlushPendingSettings();
 		Session.StartChallengeFromMenu(ChallengeMode.Unconditional);
+	}
+
+	[UIAction("start-stepup-bl")]
+	public void OnStartStepUpBL()
+	{
+		FlushPendingSettings();
+		Session.StartChallengeFromMenu(ChallengeMode.StepUpBL);
 	}
 
 	[UIAction("start-stepup")]

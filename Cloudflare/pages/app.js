@@ -1,25 +1,29 @@
 (() => {
-  const MODE_RULES = {
-    unconditional: '☠️ 無条件ランキング：フィルタなしの完全ランダム抽選（全モディファイア OFF 固定・Fail で終了）',
-    stepup: '⭐️ SS⭐️ステップアップ：ScoreSaber ★0.00〜1.99〜★14台へ1曲ずつ昇格（全モディファイア OFF 固定・Fail または 14曲完走で終了）',
-    endurance: '💪 耐久ランキング：NPS 8.0 以下のみ出題＋曲中ポーズ完全禁止（全モディファイア OFF 固定・Fail で終了）',
-  };
-
-  const MODE_LABELS = {
-    unconditional: '無条件ランキング',
-    stepup: 'SS⭐️ステップアップ',
-    endurance: '耐久ランキング',
-  };
-
   const urlParams = new URLSearchParams(window.location.search);
   const configuredApi = (urlParams.get('api') || window.BEATWANKO_CONFIG?.API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const initialModeParam = (urlParams.get('mode') || '').trim();
 
-  let currentMode = ['unconditional', 'stepup', 'endurance'].includes(urlParams.get('mode'))
-    ? urlParams.get('mode')
-    : 'unconditional';
+  let allRankings = [];
+  const rankingsBySlug = new Map();
+  let currentMode = initialModeParam || 'unconditional';
+  let showingArchive = false;
+  let selectedArchiveYear = 'all';
   let activeRunForDownload = null;
 
   const els = {
+    modeTabs: document.getElementById('mode-tabs'),
+    limitedZone: document.getElementById('limited-zone'),
+    limitedCards: document.getElementById('limited-cards'),
+    archiveView: document.getElementById('archive-view'),
+    archiveLegacySection: document.getElementById('archive-legacy-section'),
+    archiveLegacyGrid: document.getElementById('archive-legacy-grid'),
+    archiveLimitedSection: document.getElementById('archive-limited-section'),
+    archiveYearFilters: document.getElementById('archive-year-filters'),
+    archiveLimitedGroups: document.getElementById('archive-limited-groups'),
+    archiveEmpty: document.getElementById('archive-empty'),
+    boardView: document.getElementById('board-view'),
+    archiveBanner: document.getElementById('archive-banner'),
+    archiveBannerText: document.getElementById('archive-banner-text'),
     body: document.getElementById('leaderboard-body'),
     ruleText: document.getElementById('mode-rule-text'),
     statPlayers: document.getElementById('stat-players'),
@@ -67,9 +71,36 @@
     });
   }
 
+  function formatPeriod(startsAt, endsAt) {
+    if (!startsAt && !endsAt) return '';
+    if (startsAt && endsAt) return `開催期間：${formatDate(startsAt)} 〜 ${formatDate(endsAt)}`;
+    if (endsAt) return `受付終了：${formatDate(endsAt)}`;
+    return `開始：${formatDate(startsAt)} 〜`;
+  }
+
+  function getArchiveYearMonth(r) {
+    const iso = r.ends_at || r.starts_at || r.updated_at || r.created_at;
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) {
+      return { year: 'その他', monthKey: 'その他', monthLabel: 'その他' };
+    }
+    const year = String(d.getFullYear());
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    return { year, monthKey: `${year}-${month}`, monthLabel: `${year}年${month}月` };
+  }
+
+  function getRankingTitle(slug, fallback) {
+    const r = rankingsBySlug.get(slug);
+    return r?.title || fallback || slug;
+  }
+
   function formatEndReasonBadge(reason, mode, clearedCount) {
-    if (reason === 'complete' || (mode === 'stepup' && Number(clearedCount) >= 14)) {
-      return '<span class="badge badge-complete">👑 14曲完走</span>';
+    const r = rankingsBySlug.get(mode);
+    const stepCount =
+      r?.rule_type === 'stepup' && Array.isArray(r?.rule_config?.steps) ? r.rule_config.steps.length : 0;
+    const count = Number(clearedCount) || 0;
+    if (reason === 'complete' || (stepCount > 0 && count >= stepCount)) {
+      return `<span class="badge badge-complete">👑 ${count}曲完走</span>`;
     }
     if (reason === 'close_lid') {
       return '<span class="badge badge-lid">蓋閉じ記録</span>';
@@ -93,11 +124,218 @@
     els.statusBox.classList.remove('hidden');
   }
 
+  function updateUrlMode(modeSlug) {
+    try {
+      const next = new URL(window.location.href);
+      next.searchParams.set('mode', modeSlug);
+      if (urlParams.get('api')) {
+        next.searchParams.set('api', urlParams.get('api'));
+      }
+      window.history.replaceState(null, '', next.toString());
+    } catch {
+      // Ignore history API restrictions
+    }
+  }
+
+  function getStepRangeHint(r) {
+    if (r?.rule_type !== 'stepup' || !Array.isArray(r?.rule_config?.steps) || !r.rule_config.steps.length) {
+      return '';
+    }
+    const steps = r.rule_config.steps;
+    const first = steps[0]?.label || '';
+    const last = steps[steps.length - 1]?.label || '';
+    return first && last ? ` (${first}→${last})` : '';
+  }
+
+  function getPermanentActive() {
+    return allRankings.filter((r) => r.category === 'permanent' && r.effective_status === 'active');
+  }
+
+  function getLimitedActive() {
+    return allRankings.filter((r) => r.category === 'limited' && r.effective_status === 'active');
+  }
+
+  function getArchivedRankings() {
+    return allRankings.filter((r) => r.is_archived && r.effective_status !== 'hidden');
+  }
+
+  function renderTabsAndZones() {
+    const permanentActive = getPermanentActive();
+    const limitedActive = getLimitedActive();
+    const archivedAll = getArchivedRankings();
+
+    // Zone 1: Permanent active tabs + Archive toggle button
+    const tabHtml = permanentActive
+      .map((r) => {
+        const isActive = !showingArchive && r.slug === currentMode;
+        const label = `${r.short_title || r.title}${getStepRangeHint(r)}`;
+        return `
+          <button class="tab-btn ${isActive ? 'active' : ''}" data-mode="${escapeHtml(r.slug)}" type="button">
+            <span class="tab-icon">${escapeHtml(r.icon || '🏆')}</span>
+            <span>${escapeHtml(label)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const archiveBtnHtml = archivedAll.length > 0
+      ? `
+        <button class="tab-btn tab-btn-archive ${showingArchive ? 'active' : ''}" data-action="toggle-archive" type="button">
+          <span class="tab-icon">📦</span>
+          <span>アーカイブ (${archivedAll.length})</span>
+        </button>
+      `
+      : '';
+
+    els.modeTabs.innerHTML = tabHtml + archiveBtnHtml;
+
+    // Zone 2: Limited active events
+    if (limitedActive.length > 0) {
+      els.limitedZone.classList.remove('hidden');
+      els.limitedCards.innerHTML = limitedActive
+        .map((r) => {
+          const isActive = !showingArchive && r.slug === currentMode;
+          const period = r.ends_at ? `終了：${formatDate(r.ends_at)}` : '開催中';
+          const players = Number(r.player_count) || 0;
+          return `
+            <button class="limited-card ${isActive ? 'active' : ''}" data-mode="${escapeHtml(r.slug)}" type="button">
+              <div class="limited-card-title">
+                <span>${escapeHtml(r.icon || '🔥')}</span>
+                <span>${escapeHtml(r.title)}</span>
+              </div>
+              <div class="limited-card-meta">${escapeHtml(period)} ／ ${players}人参加</div>
+            </button>
+          `;
+        })
+        .join('');
+    } else {
+      els.limitedZone.classList.add('hidden');
+      els.limitedCards.innerHTML = '';
+    }
+
+    renderArchiveView(archivedAll);
+  }
+
+  function renderArchiveCard(r) {
+    const players = Number(r.player_count) || 0;
+    const top = r.top_entry
+      ? `1位：${escapeHtml(r.top_entry.display_name)}（${Number(r.top_entry.cleared_count)}杯 / ${Number(r.top_entry.total_score).toLocaleString('ja-JP')}）`
+      : '記録なし';
+    const period = formatPeriod(r.starts_at, r.ends_at);
+    const statusLabel = r.effective_status === 'grace' ? '集計確定中（受付締切）' : 'アーカイブ・閲覧専用';
+    return `
+      <button class="archive-card ${!showingArchive && r.slug === currentMode ? 'active' : ''}" data-mode="${escapeHtml(r.slug)}" type="button">
+        <div class="archive-card-head">
+          <span class="archive-card-title">${escapeHtml(r.icon || '📦')} ${escapeHtml(r.title)}</span>
+          <span class="badge badge-archive">${escapeHtml(statusLabel)}</span>
+        </div>
+        ${period ? `<div class="archive-card-period">${escapeHtml(period)}</div>` : ''}
+        <div class="archive-card-stats">参加者：${players}人 ／ ${top}</div>
+      </button>
+    `;
+  }
+
+  function renderArchiveView(archivedAll) {
+    const legacyPermanent = archivedAll.filter((r) => r.category === 'permanent');
+    const limitedArchived = archivedAll.filter((r) => r.category === 'limited');
+
+    if (legacyPermanent.length === 0 && limitedArchived.length === 0) {
+      els.archiveLegacySection.classList.add('hidden');
+      els.archiveLimitedSection.classList.add('hidden');
+      els.archiveEmpty.classList.remove('hidden');
+      return;
+    }
+    els.archiveEmpty.classList.add('hidden');
+
+    if (legacyPermanent.length > 0) {
+      els.archiveLegacySection.classList.remove('hidden');
+      els.archiveLegacyGrid.innerHTML = legacyPermanent.map(renderArchiveCard).join('');
+    } else {
+      els.archiveLegacySection.classList.add('hidden');
+      els.archiveLegacyGrid.innerHTML = '';
+    }
+
+    if (limitedArchived.length > 0) {
+      els.archiveLimitedSection.classList.remove('hidden');
+      const years = Array.from(new Set(limitedArchived.map((r) => getArchiveYearMonth(r).year))).sort((a, b) =>
+        b.localeCompare(a)
+      );
+      if (selectedArchiveYear !== 'all' && !years.includes(selectedArchiveYear)) {
+        selectedArchiveYear = 'all';
+      }
+      els.archiveYearFilters.innerHTML = [
+        `<button class="year-pill ${selectedArchiveYear === 'all' ? 'active' : ''}" data-year="all" type="button">すべて</button>`,
+        ...years.map(
+          (y) =>
+            `<button class="year-pill ${selectedArchiveYear === y ? 'active' : ''}" data-year="${escapeHtml(y)}" type="button">${escapeHtml(y)}年</button>`
+        ),
+      ].join('');
+
+      const filtered =
+        selectedArchiveYear === 'all'
+          ? limitedArchived
+          : limitedArchived.filter((r) => getArchiveYearMonth(r).year === selectedArchiveYear);
+
+      const groups = new Map();
+      for (const r of filtered) {
+        const ym = getArchiveYearMonth(r);
+        if (!groups.has(ym.monthKey)) {
+          groups.set(ym.monthKey, { label: ym.monthLabel, items: [] });
+        }
+        groups.get(ym.monthKey).items.push(r);
+      }
+      const sortedKeys = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
+      els.archiveLimitedGroups.innerHTML = sortedKeys
+        .map((key) => {
+          const g = groups.get(key);
+          return `
+            <div class="archive-month-group">
+              <h3 class="archive-month-title">${escapeHtml(g.label)}</h3>
+              <div class="archive-grid">
+                ${g.items.map(renderArchiveCard).join('')}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    } else {
+      els.archiveLimitedSection.classList.add('hidden');
+      els.archiveYearFilters.innerHTML = '';
+      els.archiveLimitedGroups.innerHTML = '';
+    }
+  }
+
   function syncUiHeader() {
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.mode === currentMode);
-    });
-    els.ruleText.textContent = MODE_RULES[currentMode] || '';
+    els.archiveView.classList.toggle('hidden', !showingArchive);
+    els.boardView.classList.toggle('hidden', showingArchive);
+    renderTabsAndZones();
+
+    const r = rankingsBySlug.get(currentMode);
+    if (!r) {
+      els.ruleText.textContent = '';
+      els.archiveBanner.classList.add('hidden');
+      return;
+    }
+
+    const iconPrefix = r.icon ? `${r.icon} ` : '';
+    const desc = r.description || `${r.title}`;
+    els.ruleText.textContent = `${iconPrefix}${r.title}：${desc}`;
+
+    if (r.is_archived) {
+      els.archiveBanner.classList.remove('hidden');
+      const period = formatPeriod(r.starts_at, r.ends_at);
+      const reasonText =
+        r.effective_status === 'grace'
+          ? '新規開始の受付は終了しました（終了前に開始したランの送信猶予中：終了後24時間まで送信可）。'
+          : r.frozen_reason || 'このランキングは新規登録を終了しています。過去の記録・譜面詳細・.bplist DL を引き続き閲覧できます。';
+      els.archiveBannerText.innerHTML = `
+        <strong>受付終了（アーカイブ：閲覧・履歴・.bplist DL専用）</strong>
+        <div>${escapeHtml(reasonText)}${period ? `（${escapeHtml(period)}）` : ''}</div>
+      `;
+    } else {
+      els.archiveBanner.classList.add('hidden');
+      els.archiveBannerText.innerHTML = '';
+    }
   }
 
   async function fetchJson(path) {
@@ -171,11 +409,46 @@
     setStatus('');
     try {
       const data = await fetchJson(`/api/leaderboard?mode=${encodeURIComponent(currentMode)}&limit=100`);
+      if (data.ranking && data.ranking.slug) {
+        const existing = rankingsBySlug.get(data.ranking.slug);
+        if (!existing) {
+          rankingsBySlug.set(data.ranking.slug, data.ranking);
+        }
+      }
       renderLeaderboard(data.entries || []);
     } catch (err) {
       setStatus(`ランキングの取得に失敗しました（${err.message}）。`);
       els.body.innerHTML = '<tr><td colspan="7" class="empty-cell">データを読み込めませんでした。</td></tr>';
     }
+  }
+
+  async function initRankingsAndLoad() {
+    if (!configuredApi) {
+      setStatus('API URL が設定されていません。');
+      els.body.innerHTML = '<tr><td colspan="7" class="empty-cell">データを読み込めませんでした。</td></tr>';
+      return;
+    }
+
+    try {
+      const data = await fetchJson('/api/rankings');
+      allRankings = Array.isArray(data.rankings) ? data.rankings : [];
+      rankingsBySlug.clear();
+      for (const r of allRankings) {
+        rankingsBySlug.set(r.slug, r);
+      }
+      if (!rankingsBySlug.has(currentMode)) {
+        const firstPermanent = getPermanentActive()[0];
+        if (firstPermanent) {
+          currentMode = firstPermanent.slug;
+        } else if (allRankings.length > 0) {
+          currentMode = allRankings[0].slug;
+        }
+      }
+    } catch (err) {
+      setStatus(`ランキング一覧の取得に失敗しました（${err.message}）。`);
+    }
+
+    await loadLeaderboard();
   }
 
   function openModal(id) {
@@ -207,7 +480,7 @@
     }
 
     activeRunForDownload = { run, songs };
-    els.runModalTitle.textContent = `${run.display_name} — ${MODE_LABELS[run.mode] || run.mode}`;
+    els.runModalTitle.textContent = `${run.display_name} — ${getRankingTitle(run.mode, run.mode_label)}`;
     els.runModalSub.textContent = `${formatDate(run.played_at)} ／ プレイ時間：${formatDuration(run.total_play_seconds)}`;
     els.runSummaryBar.innerHTML = `
       <span>クリア曲数：<strong>${Number(run.cleared_count)}杯</strong> ${formatEndReasonBadge(run.end_reason, run.mode, run.cleared_count)}</span>
@@ -239,7 +512,7 @@
   async function openPlayerHistory(playerId, playerName) {
     openModal('history-modal');
     els.historyModalTitle.textContent = `${playerName} の過去ラン履歴`;
-    els.historyModalSub.textContent = `モード：${MODE_LABELS[currentMode] || currentMode}`;
+    els.historyModalSub.textContent = `モード：${getRankingTitle(currentMode)}`;
     els.historyList.innerHTML = '<div class="empty-cell">読み込み中...</div>';
 
     let runs;
@@ -279,19 +552,32 @@
     window.location.href = `${configuredApi}/api/runs/${encodeURIComponent(run.id || run.run_id)}/playlist.bplist`;
   }
 
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      currentMode = btn.dataset.mode;
-      loadLeaderboard();
-    });
-  });
-
   els.btnDownloadBplist.addEventListener('click', downloadActivePlaylist);
 
   document.addEventListener('click', (ev) => {
     const closeTarget = ev.target.closest('[data-close-modal]');
     if (closeTarget) {
       closeModal(closeTarget.dataset.closeModal);
+      return;
+    }
+    const archiveToggle = ev.target.closest('[data-action="toggle-archive"]');
+    if (archiveToggle) {
+      showingArchive = !showingArchive;
+      syncUiHeader();
+      return;
+    }
+    const yearBtn = ev.target.closest('[data-year]');
+    if (yearBtn) {
+      selectedArchiveYear = yearBtn.dataset.year;
+      renderArchiveView(getArchivedRankings());
+      return;
+    }
+    const modeTarget = ev.target.closest('[data-mode]');
+    if (modeTarget) {
+      currentMode = modeTarget.dataset.mode;
+      showingArchive = false;
+      updateUrlMode(currentMode);
+      loadLeaderboard();
       return;
     }
     const runBtn = ev.target.closest('.js-open-run');
@@ -306,5 +592,5 @@
     }
   });
 
-  loadLeaderboard();
+  initRankingsAndLoad();
 })();

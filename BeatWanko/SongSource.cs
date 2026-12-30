@@ -39,7 +39,7 @@ internal static class SongSource
 			if (list != null && list.Count > 0)
 			{
 				DrawCandidate drawCandidate = list[Rng.Next(list.Count)];
-				string extra = ((mode == ChallengeMode.StepUp) ? $" ★{drawCandidate.Stars:0.00} step={stepBand}" : string.Empty);
+				string extra = ((mode == ChallengeMode.StepUpBL) ? $" BL★{drawCandidate.Stars:0.00} step={stepBand}" : string.Empty);
 				string mapperTag = (string.IsNullOrWhiteSpace(drawCandidate.MapperName) ? string.Empty : $" mapper='{drawCandidate.MapperName}'");
 				Plugin.Log?.Info($"[BeatWanko] Draw ({mode}, {list.Count} candidates): '{drawCandidate.DisplayName}' [{drawCandidate.CharacteristicName} / {DifficultyName(drawCandidate.DifficultyRank)}{extra}{mapperTag}]");
 				return drawCandidate;
