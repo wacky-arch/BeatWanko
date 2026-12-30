@@ -41,7 +41,11 @@ const REPLAY_LOCK_TTL_SECONDS = 60;
 const STEAM_ID64_REGEX = /^7656119\d{10}$/;
 const NUMERIC_ID_REGEX = /^\d+$/;
 
+const LEADERBOARD_BG_RESOLVE_MAX_RUNS = 2;
+const LEADERBOARD_BG_RESOLVE_COOLDOWN_MS = 15 * 1000;
+
 const _inflightReplayResolves = new Map();
+const _leaderboardBgCooldown = new Map();
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -1402,7 +1406,7 @@ async function handleGetRankings(env) {
   });
 }
 
-async function handleGetLeaderboard(url, env) {
+async function handleGetLeaderboard(url, env, ctx) {
   const mode = String(url.searchParams.get('mode') || 'unconditional').trim();
   const ranking = await getRankingBySlug(env, mode);
   if (!ranking) {
@@ -1426,6 +1430,28 @@ async function handleGetLeaderboard(url, env) {
       WHERE r.mode = ?
         AND COALESCE(r.hidden, 0) = 0
         AND r.player_id NOT IN (SELECT player_id FROM banned_players)
+    ),
+    best AS (
+      SELECT * FROM scoped WHERE rn = 1
+    ),
+    last_songs AS (
+      SELECT
+        rs.run_id,
+        rs.song_order,
+        rs.song_name,
+        rs.cleared,
+        rs.ss_score_id,
+        rs.bl_score_id,
+        rs.ss_replay_state,
+        rs.bl_replay_state,
+        rs.replay_checked_at,
+        rs.replay_attempts,
+        ROW_NUMBER() OVER (
+          PARTITION BY rs.run_id
+          ORDER BY rs.song_order DESC, rs.id DESC
+        ) AS lrn
+      FROM run_songs rs
+      WHERE rs.run_id IN (SELECT id FROM best)
     )
     SELECT
       s.id AS run_id,
@@ -1441,22 +1467,104 @@ async function handleGetLeaderboard(url, env) {
       s.cleared_count,
       s.total_score,
       s.run_count,
-      (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = s.id) AS total_songs_count
-    FROM scoped s
+      (SELECT COUNT(*) FROM run_songs rs WHERE rs.run_id = s.id) AS total_songs_count,
+      ls.song_order AS last_song_order,
+      ls.song_name AS last_song_name,
+      ls.cleared AS last_song_cleared,
+      ls.ss_score_id AS last_song_ss_score_id,
+      ls.bl_score_id AS last_song_bl_score_id,
+      ls.ss_replay_state AS last_song_ss_replay_state,
+      ls.bl_replay_state AS last_song_bl_replay_state,
+      ls.replay_checked_at AS last_song_replay_checked_at,
+      ls.replay_attempts AS last_song_replay_attempts
+    FROM best s
     JOIN players p ON p.player_id = s.player_id
-    WHERE s.rn = 1
+    LEFT JOIN last_songs ls ON ls.run_id = s.id AND ls.lrn = 1
     ORDER BY s.cleared_count DESC, s.total_score DESC, s.played_at ASC
     LIMIT ?
   `)
     .bind(mode, limit)
     .all();
 
-  const entries = (res.results || []).map((row, index) => ({
-    rank: index + 1,
-    ...row,
-  }));
-
   const nowMs = Date.now();
+  const rows = res.results || [];
+  const bgRunIds = [];
+  const entries = rows.map((row, index) => {
+    const rawSsId = row.last_song_ss_score_id !== null && row.last_song_ss_score_id !== undefined
+      ? String(row.last_song_ss_score_id).trim()
+      : '';
+    const ssScoreId = NUMERIC_ID_REGEX.test(rawSsId) ? rawSsId : null;
+    const rawBlId = row.last_song_bl_score_id !== null && row.last_song_bl_score_id !== undefined
+      ? String(row.last_song_bl_score_id).trim()
+      : '';
+    const blScoreId = NUMERIC_ID_REGEX.test(rawBlId) ? rawBlId : null;
+
+    const hasLastSong = row.last_song_order !== null && row.last_song_order !== undefined;
+    if (
+      hasLastSong &&
+      bgRunIds.length < LEADERBOARD_BG_RESOLVE_MAX_RUNS &&
+      isSteamId64(row.player_id) &&
+      !_inflightReplayResolves.has(Number(row.run_id))
+    ) {
+      const act = computeSongNeedsAction(
+        {
+          cleared: row.last_song_cleared,
+          ss_score_id: ssScoreId,
+          bl_score_id: blScoreId,
+          ss_replay_state: row.last_song_ss_replay_state,
+          bl_replay_state: row.last_song_bl_replay_state,
+          replay_checked_at: row.last_song_replay_checked_at,
+          replay_attempts: row.last_song_replay_attempts,
+        },
+        nowMs
+      );
+      if (act.ssPendingDue || act.blPendingDue || act.ssRecheckDue || act.blRecheckDue) {
+        bgRunIds.push(Number(row.run_id));
+      }
+    }
+
+    return {
+      rank: index + 1,
+      run_id: row.run_id,
+      player_id: row.player_id,
+      display_name: row.display_name,
+      avatar_url: row.avatar_url,
+      profile_source: row.profile_source,
+      profile_url: row.profile_url,
+      mode: row.mode,
+      played_at: row.played_at,
+      total_play_seconds: row.total_play_seconds,
+      end_reason: row.end_reason,
+      cleared_count: row.cleared_count,
+      total_score: row.total_score,
+      run_count: row.run_count,
+      total_songs_count: row.total_songs_count,
+      last_song_order: hasLastSong ? Number(row.last_song_order) : null,
+      last_song_name: row.last_song_name || null,
+      last_song_ss_score_id: ssScoreId,
+      last_song_bl_score_id: blScoreId,
+      last_song_ss_replay_url: buildSsReplayUrl(ssScoreId),
+      last_song_bl_replay_url: buildBlReplayUrl(blScoreId),
+    };
+  });
+
+  if (bgRunIds.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+    const lastBgMs = _leaderboardBgCooldown.get(mode) || 0;
+    if (nowMs - lastBgMs >= LEADERBOARD_BG_RESOLVE_COOLDOWN_MS) {
+      _leaderboardBgCooldown.set(mode, nowMs);
+      ctx.waitUntil((async () => {
+        for (const runId of bgRunIds) {
+          try {
+            const resolveRes = await resolveRunReplays(env, runId, { source: 'leaderboard' });
+            if (resolveRes?.degraded) break;
+          } catch {
+            break;
+          }
+        }
+      })());
+    }
+  }
+
   const formattedRanking = formatRankingForApi(ranking, null, nowMs);
 
   return jsonResponse({
@@ -2790,7 +2898,7 @@ export default {
       }
 
       if (request.method === 'GET' && path === '/api/leaderboard') {
-        return await handleGetLeaderboard(url, env);
+        return await handleGetLeaderboard(url, env, ctx);
       }
 
       const playlistMatch = path.match(/^\/api\/runs\/(\d+)\/playlist\.bplist$/);

@@ -349,6 +349,35 @@
     return await res.json();
   }
 
+  function renderLeaderboardLastSongReplayBadges(entry) {
+    const rawSsId = String(entry?.last_song_ss_score_id ?? '').trim();
+    const ssUrl =
+      entry?.last_song_ss_replay_url ||
+      (/^\d+$/.test(rawSsId) ? `https://watch.scoresaber.com/?scoreId=${rawSsId}` : '');
+    const rawBlId = String(entry?.last_song_bl_score_id ?? '').trim();
+    const blUrl =
+      entry?.last_song_bl_replay_url ||
+      (/^\d+$/.test(rawBlId) ? `https://replay.beatleader.com/?scoreId=${rawBlId}` : '');
+
+    if (!ssUrl && !blUrl) {
+      return '';
+    }
+
+    const songLabel = entry?.last_song_name ? `「${entry.last_song_name}」` : '最後の曲';
+    const parts = [];
+    if (ssUrl) {
+      parts.push(
+        `<a class="replay-badge replay-badge-ss" href="${escapeHtml(ssUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(`ScoreSaber リプレイを見る（${songLabel}）`)}">▶SS</a>`
+      );
+    }
+    if (blUrl) {
+      parts.push(
+        `<a class="replay-badge replay-badge-bl" href="${escapeHtml(blUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(`BeatLeader リプレイを見る（${songLabel}）`)}">▶BL</a>`
+      );
+    }
+    return `<span class="replay-badges board-replay-badges">${parts.join('')}</span>`;
+  }
+
   function renderLeaderboard(entries) {
     els.statPlayers.textContent = String(entries.length);
     const maxCups = entries.reduce((m, e) => Math.max(m, Number(e.cleared_count) || 0), 0);
@@ -383,8 +412,11 @@
               </div>
             </td>
             <td>
-              <span class="cups-main">${Number(entry.cleared_count)}杯</span>
-              ${formatEndReasonBadge(entry.end_reason, entry.mode, entry.cleared_count)}
+              <div class="cups-cell">
+                <span class="cups-main">${Number(entry.cleared_count)}杯</span>
+                ${formatEndReasonBadge(entry.end_reason, entry.mode, entry.cleared_count)}
+                ${renderLeaderboardLastSongReplayBadges(entry)}
+              </div>
             </td>
             <td class="score-cell">${Number(entry.total_score).toLocaleString('ja-JP')}</td>
             <td>${escapeHtml(formatDuration(entry.total_play_seconds))}</td>
@@ -839,6 +871,14 @@
   }
 
   els.btnDownloadBplist.addEventListener('click', downloadActivePlaylist);
+
+  if (els.body) {
+    els.body.addEventListener('click', (ev) => {
+      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.replay-badge')) {
+        ev.stopPropagation();
+      }
+    });
+  }
 
   document.addEventListener('click', (ev) => {
     const closeTarget = ev.target.closest('[data-close-modal]');

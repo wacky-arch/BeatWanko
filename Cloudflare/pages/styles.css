@@ -589,6 +589,23 @@ a.player-name:hover {
   color: var(--accent);
 }
 
+.cups-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  row-gap: 4px;
+}
+
+.cups-cell .badge {
+  margin-left: 0;
+}
+
+.board-replay-badges {
+  gap: 4px;
+  vertical-align: middle;
+}
+
 .badge {
   display: inline-block;
   font-size: 11px;
