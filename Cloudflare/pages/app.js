@@ -11,6 +11,7 @@
   let activeRunForDownload = null;
 
   const els = {
+    modVersionLabel: document.getElementById('mod-version-label'),
     modeTabs: document.getElementById('mode-tabs'),
     limitedZone: document.getElementById('limited-zone'),
     limitedCards: document.getElementById('limited-cards'),
@@ -592,5 +593,19 @@
     }
   });
 
+  async function syncModVersionFromApi() {
+    if (!configuredApi || !els.modVersionLabel) return;
+    try {
+      const data = await fetchJson('/api/health');
+      const ver = typeof data?.version === 'string' ? data.version.trim().replace(/^v/i, '') : '';
+      if (/^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$/.test(ver)) {
+        els.modVersionLabel.textContent = `v${ver}`;
+      }
+    } catch {
+      // Keep static HTML fallback version
+    }
+  }
+
+  syncModVersionFromApi();
   initRankingsAndLoad();
 })();
